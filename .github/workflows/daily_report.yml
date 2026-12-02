@@ -13,7 +13,6 @@ on:
     - cron: "37 6 * * *"
       timezone: "Europe/Amsterdam"
 
-# Serialize the full workflow, including historical DB persistence and sync.
 concurrency:
   group: kairos-daily-${{ github.ref }}
   cancel-in-progress: false
@@ -33,7 +32,6 @@ jobs:
           FORCE_REPORT: ${{ inputs.force || false }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
-          CURRENT_RUN: ${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -44,110 +42,18 @@ jobs:
 
           today=$(TZ=Europe/Amsterdam date +%F)
           since=$(date -u -d '3 days ago' +%FT%TZ)
-          # Check prior attempts' email-producing step, not overall workflow
-          # success: an upload/sync failure after SMTP must not resend email.
+          # Check the email-producing step, not overall workflow success.
           runs=$(gh api --method GET --paginate \
             "repos/$REPO/actions/workflows/daily_report.yml/runs" \
             -f branch="$BRANCH" -f status=completed -f created=">=$since" \
             -F per_page=100 --jq '.workflow_runs[] | [.id, .run_attempt] | @tsv')
-          while IFS=    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Ensure data folders exist
-        run: |
-          mkdir -p data
-          mkdir -p debug
-
-      - name: Restore historical DB cache
-        uses: actions/cache/restore@v4
-        with:
-          path: data/prices.db
-          key: flight-db-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            flight-db-${{ github.ref_name }}-
-
-      - name: Install deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          playwright install chromium
-
-      - name: Read Puente preferences (optional)
-        continue-on-error: true
-        env:
-          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
-        run: python -m src.puente pull
-
-      - name: Run bot
-        env:
-          PYTHONUNBUFFERED: "1"
-          GMAIL_SMTP_USER: ${{ secrets.GMAIL_SMTP_USER }}
-          GMAIL_SMTP_APP_PASSWORD: ${{ secrets.GMAIL_SMTP_APP_PASSWORD }}
-          EMAIL_TO: ${{ secrets.EMAIL_TO }}
-        run: |
-          python -m src.main
-
-      - name: Sync Puente after email (optional)
-        if: success()
-        continue-on-error: true
-        env:
-          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
-        run: python -m src.puente push
-
-      - name: Upload report and observations
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: flight-report
-          path: data/report/
-          if-no-files-found: warn
-
-      - name: Save historical DB cache
-        if: always() && hashFiles('data/prices.db') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: data/prices.db
-          key: flight-db-${{ github.ref_name }}-${{ github.run_id }}
-
-      - name: Upload DB
-        if: always() && hashFiles('data/prices.db') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: flight-history
-          path: data/prices.db
-          if-no-files-found: warn
-
-      - name: Upload debug artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-pages
-          path: debug/
-          if-no-files-found: warn
-
-  workflow-keepalive:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-
-    steps:
-      - name: Keep scheduled workflow alive
-        uses: liskin/gh-workflow-keepalive@v1
-\t' read -r run_id attempts; do
+          # Include previous attempts of a manually rerun workflow.
+          if (( GITHUB_RUN_ATTEMPT > 1 )); then
+            runs=$(printf '%s\n%s\t%s' "$runs" "$GITHUB_RUN_ID" "$((GITHUB_RUN_ATTEMPT - 1))")
+          fi
+          while IFS=$'\t' read -r run_id attempts; do
             [[ -z "$run_id" ]] && continue
             for ((attempt=1; attempt<=attempts; attempt++)); do
-              if [[ "$run_id" == "$CURRENT_RUN" && "$attempt" == "$GITHUB_RUN_ATTEMPT" ]]; then
-                continue
-              fi
               timestamps=$(gh api --paginate \
                 "repos/$REPO/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" \
                 --jq '.jobs[] | select(.name == "run-bot") | .steps[] | select(.name == "Run bot" and .conclusion == "success") | .started_at')
