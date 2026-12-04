@@ -14,6 +14,7 @@ from src.store import save_flight_observations, record_booking_decisions
 from src.family import joined_pairs, load_plan
 from src.learning import save_sampled_weekends
 from src.puente import local_feedback, apply_feedback, feedback_html
+from src.booking_feedback import render_purchase_review
 
 
 def main() -> None:
@@ -101,7 +102,7 @@ def main() -> None:
         'schema_version': 3,
         'run_date': run_date,
         'pairs': pairs,
-        'family_plan': family_plan,
+        'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},
         'monitoring_days': HORIZON_DAYS,
         'active_promotions': [dict(name=name, monitoring_until=until)
                               for name, until in campaigns],
@@ -116,6 +117,10 @@ def main() -> None:
                      if o['run_date'] == str(run_date)],
     }, default=str, ensure_ascii=False, indent=2), encoding='utf-8')
 
+    # Private actual purchase prices belong in the email, not public workflow artifacts.
+    review = render_purchase_review(family_plan, market_history, run_date)
+    if review:
+        html = html.replace('</body>', review + '</body>') if '</body>' in html else html + review
     print("[INFO] Sending email...")
     send_email_html(
         subject=f"Weekend Flight Report {run_date.isoformat()}",
