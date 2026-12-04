@@ -23,6 +23,9 @@ def validate_feedback(data):
         if not isinstance(c.get('notes',''),str) or len(c.get('notes',''))>4000: raise ValueError('Invalid notes')
         t=c.get('threshold')
         if t is not None and (type(t) not in (int,float) or not 0<=t<=100000): raise ValueError('Invalid threshold')
+    if 'confirmed_bookings' in data:
+        from src.booking_feedback import validate_bookings
+        validate_bookings(data['confirmed_bookings'])
     return data
 
 def local_feedback():
@@ -33,7 +36,11 @@ def local_feedback():
 
 def apply_feedback(plan, feedback):
     validate_feedback(feedback)
-    return {**plan,'weekends':{**plan.get('weekends',{}),**feedback.get('weekends',{})}}
+    merged = {**plan,'weekends':{**plan.get('weekends',{}),**feedback.get('weekends',{})}}
+    if 'confirmed_bookings' in feedback:
+        from src.booking_feedback import apply_confirmed_bookings
+        merged = apply_confirmed_bookings(merged, feedback['confirmed_bookings'])
+    return merged
 
 def feedback_html(feedback):
     if not feedback.get('choices') and not feedback.get('weekends'): return ''
@@ -58,7 +65,13 @@ def pull():
     if not os.environ.get('PUENTE_SITE_TOKEN'):
         print('[INFO] KAIROS not configured; original bot unchanged.');return
     state=_request('/api/bridge')
-    feedback=validate_feedback(state.get('feedback') or {})
+    feedback=dict(state.get('feedback') or {})
+    # Optional versioned bridge extension, not a guess about private Site storage.
+    if 'confirmed_bookings' in state:
+        feedback['confirmed_bookings'] = state['confirmed_bookings']
+    feedback=validate_feedback(feedback)
+    if 'confirmed_bookings' not in feedback:
+        print('[INFO] Confirmed booking feed not supplied; only explicit weekend states are available.')
     FEEDBACK_PATH.parent.mkdir(parents=True,exist_ok=True)
     FEEDBACK_PATH.write_text(json.dumps(feedback,ensure_ascii=False))
     print('[INFO] KAIROS preferences loaded; revision',state.get('feedbackVersion',0))
