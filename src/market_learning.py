@@ -16,7 +16,7 @@ from src.family import weekend_of
 # Booking lead-time intervals: [first, last], in days ahead of outbound.
 LEAD_BUCKETS = (
     (0, 13), (14, 27), (28, 41), (42, 55), (56, 83),
-    (84, 111), (112, 167), (168, 223), (224, 300),
+    (84, 111), (112, 167), (168, 223), (224, 300), (301, 365),
 )
 MIN_CONTEXT_WEEKENDS = 6
 MIN_MATURE_WEEKENDS = 8
@@ -225,3 +225,59 @@ def market_movement(records, as_of, min_weekends=6):
     return dict(weekends=len(diffs),
                 median_change_pct=round(median(median(v) for v in diffs.values()), 1),
                 period='últimos 3 días frente a los 4–10 días anteriores')
+
+
+def airline_window_evidence(records, as_of):
+    """Separate one-way learning by airline, airport pair, weekday and season.
+
+    Do not pool incompatible legs or call future observations mature.
+    Holiday proximity is a separate context (within three calendar days).
+    """
+    from datetime import timedelta
+    from math import isfinite
+    from src.holidays import HOLIDAYS
+    cutoff = _date(as_of)
+    groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    for row in records:
+        try:
+            quoted, flight = _date(row['run_date']), _date(row['leg_date'])
+            price = float(row['price'])
+            band = lead_bucket((flight-quoted).days)
+            if (not band or not quoted < flight < cutoff or not isfinite(price)
+                    or price <= 0 or row['filter_version'] != FILTER_VERSION
+                    or row.get('status') != 'ok' or not row.get('airline')):
+                continue
+            nearby_holiday = any(flight + timedelta(days=n) in HOLIDAYS for n in range(-3,4))
+            key = (row['airline'], row['origin'], row['destination'],
+                   flight.weekday(), (flight.month-1)//3+1, nearby_holiday)
+            groups[key][(flight, flight)][band].append(price)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    results = []
+    for key, routes in sorted(groups.items()):
+        evidence = matched_window_summary(routes)
+        results.append(dict(airline=key[0], origin=key[1], destination=key[2],
+                            weekday=key[3], quarter=key[4], holiday_nearby=key[5],
+                            **evidence))
+    return results
+
+
+def render_airline_windows(records, as_of):
+    from html import escape
+    evidence = airline_window_evidence(records, as_of)
+    ready = [r for r in evidence if r['status'] == 'observational']
+    html = ['<h2>Antelación por aerolínea y trayecto</h2>']
+    if not ready:
+        html.append('<p>Todavía no hay cohortes de trayectos finalizados con suficiente '
+                    'histórico comparable por compañía, aeropuerto, día y trimestre.</p>')
+    for item in sorted(ready, key=lambda x: -x['matched_weekends'])[:6]:
+        a, b = item['bands'][0]['range_days']
+        day = ('lunes','martes','miércoles','jueves','viernes','sábado','domingo')[item['weekday']]
+        html.append(f'<p>{escape(item["airline"])} · {escape(item["origin"])}→'
+                    f'{escape(item["destination"])} · {day} · T{item["quarter"]} · '
+                    f'{"cerca de festivo" if item["holiday_nearby"] else "sin festivo cercano"} · '
+                    f'mejor intervalo observado {a}–{b} días · '
+                    f'{item["matched_weekends"]} fechas independientes.</p>')
+    html.append('<p>Datos de ida y vuelta por separado; observacional, no garantía de ahorro '
+                'ni recomendación de dividir una reserva.</p>')
+    return ''.join(html)
