@@ -13,7 +13,8 @@ from src.planner import allowed_pair, FILTER_HISTORY_START
 from src.priority_digest import render_priority_digest
 from src.horizon import HORIZON_DAYS
 from src.promotions import render_promotions
-from src.market_learning import comparable_price, booking_window_evidence, market_movement
+from src.market_learning import comparable_price, booking_window_evidence, market_movement, provisional_window_evidence
+from src.booking_feedback import trip_active, weekend_active, render_partial_bookings
 
 
 WEEKDAYS = ['lun.', 'mar.', 'mié.', 'jue.', 'vie.', 'sáb.', 'dom.']
@@ -119,7 +120,7 @@ def _monthly_budget(tracking, coverage, family_plan=None):
         if ((plan.get('required_from') and key < plan['required_from'])
                 or (plan.get('required_until') and key > plan['required_until'])):
             continue
-        if plan.get('weekends', {}).get(key) in ('booked', 'covered', 'skipped', 'vacation', 'visiting_nl', 'holiday_break'):
+        if not weekend_active(plan, saturday):
             continue
         bucket = monthly.setdefault((saturday.year, saturday.month),
                                     {'subtotal': 0, 'priced': 0, 'total': 0})
@@ -249,6 +250,17 @@ def _market_learning_panel(run_date, coverage, market_history):
                      f'{item["median_above_observed_best_pct"]:.1f} % '
                      f'sobre el mínimo observado de cada viaje · '
                      f'{item["journeys"]} trayectorias.</p>')
+    if evidence['status'] == 'insufficient':
+        early = provisional_window_evidence(rows, run_date, **filter_args)
+        html += (f'<p><b>Señal preliminar de antelación:</b> {early["tracked_weekends"]} '
+                 'fines de semana futuros con al menos tres intervalos observados. '
+                 'No son viajes finalizados ni una recomendación de cuándo comprar.</p>')
+        if early['status'] == 'provisional':
+            for band in early['bands'][:2]:
+                a, b = band['range_days']
+                html += (f'<p>{a}–{b} días · {band["median_above_observed_best_pct"]:.1f} % '
+                         f'sobre el mejor intervalo observado hasta hoy · {band["journeys"]} '
+                         'semanas emparejadas. Pueden aparecer tarifas mejores.</p>')
     html += ('<p style="font-size:10px;color:#64748b;margin:5px 0 0">'
              'Análisis descriptivo, sin información futura ni promesa '
              'de tarifa disponible. Los patrones estacionales requieren '
@@ -408,11 +420,22 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
             f'{len(complete)}/{len(trips)} viajes con precio completo</p>'
             '')
     coverage = build_coverage(trips, decisions, family_plan)
+    eligible_trips = [t for t in trips if trip_active(family_plan, t['outbound'], t['inbound'])]
+    partials = (family_plan or {}).get('partial_weekends', {})
+    coverage = [w for w in coverage if str(w['weekend']) not in partials]
+    # Active weeks must not promote a joined stay that overlaps a covered week.
+    for w in coverage:
+        if weekend_active(family_plan, w['weekend']):
+            w['choices'] = [t for t in w['choices'] if trip_active(family_plan, t['outbound'], t['inbound'])]
+            if w['best'] not in w['choices']:
+                w['best'] = None
+                w['decision'] = {}
     # Purchase alerts must include ALL sampled weeks (including the full-horizon
     # cohort), rather than only the first eight daily-surveillance weekends.
-    html += render_priority_digest(run_date, coverage, trips, decisions,
+    html += render_priority_digest(run_date, coverage, eligible_trips, decisions,
                                    tracking=horizon_tracking, family_plan=family_plan)
-    html += render_promotions(run_date, trips, market_history)
+    html += render_partial_bookings(family_plan, trips)
+    html += render_promotions(run_date, eligible_trips, market_history)
     html += _market_learning_panel(run_date, coverage, market_history)
     # Only the detailed flight cards are limited to close daily coverage.
     if daily_saturdays:
@@ -420,10 +443,10 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
         coverage = [week for week in coverage if week['weekend'] in daily]
     annual_outlook = annual_tt_outlook(family_plan)
     html += render_coverage(coverage,
-                            join_opportunities(coverage, trips, annual_outlook),
+                            join_opportunities(coverage, eligible_trips, annual_outlook),
                             annual_outlook=annual_outlook, compact=True)
     if horizon_tracking:
-        html += _horizon_radar(horizon_tracking, daily_saturdays)
+        html += _horizon_radar([r for r in horizon_tracking if weekend_active(family_plan, r['weekend'])], daily_saturdays)
     if decisions:
         html += ('<p style="padding:10px;background:#fff7ed"><b>Cuándo comprar</b><br>'
                  'Reglas iniciales de prudencia, todavía sin una ventana óptima aprendida: '
@@ -438,7 +461,7 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
                  f'<b>{len(failed)} consultas pendientes de verificar: cobertura parcial, disponibilidad sin verificar.</b> '
                  'Los precios completos pueden existir por otro aeropuerto; no garantizan la opción más barata.</p>')
 
-    detailed = [t for t in trips if (not daily_saturdays or weekend_of(t['outbound']) in set(daily_saturdays)) and (t['inbound']-t['outbound']).days <= 8]
+    detailed = [t for t in eligible_trips if (not daily_saturdays or weekend_of(t['outbound']) in set(daily_saturdays)) and (t['inbound']-t['outbound']).days <= 8]
     bridges = [t for t in detailed if holiday_dates(t['outbound'], t['inbound'])]
     ordinary = [t for t in detailed if (t['inbound']-t['outbound']).days <= 4 and not holiday_dates(t['outbound'], t['inbound'])]
     # The weekly cards already show the ordinary choices; do not repeat them.
@@ -469,7 +492,8 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
     by_weekend = {}
     for item in available_opportunities:
         saturday = weekend_of(date.fromisoformat(item['outbound']))
-        if saturday in set(daily_saturdays):
+        if (saturday in set(daily_saturdays) or not trip_active(
+                family_plan, date.fromisoformat(item['outbound']), date.fromisoformat(item['inbound']))):
             continue
         if saturday not in by_weekend or item['best_combo'] < by_weekend[saturday]['best_combo']:
             by_weekend[saturday] = item

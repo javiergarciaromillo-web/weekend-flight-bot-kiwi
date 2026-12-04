@@ -16,7 +16,7 @@ from src.family import weekend_of
 # Booking lead-time intervals: [first, last], in days ahead of outbound.
 LEAD_BUCKETS = (
     (0, 13), (14, 27), (28, 41), (42, 55), (56, 83),
-    (84, 111), (112, 167), (168, 223), (224, 300),
+    (84, 111), (112, 167), (168, 223), (224, 300), (301, 365),
 )
 MIN_CONTEXT_WEEKENDS = 6
 MIN_MATURE_WEEKENDS = 8
@@ -135,33 +135,69 @@ def booking_window_evidence(records, as_of, min_weekends=MIN_MATURE_WEEKENDS,
             continue
         key = (item['out'], item['back'])
         routes[key][item['bucket']].append(item['price'])
-    eligible = []
-    for key, bins in routes.items():
-        if len(bins) < 3:
+    return matched_window_summary(routes, min_weekends)
+
+
+def matched_window_summary(routes, min_weekends=MIN_MATURE_WEEKENDS):
+    """Compare lead bands on the same independent dates, not mixed cohorts.
+
+    Choose the widest supported matched set by coverage, never by price.
+    Multiple alternatives for a single weekend contribute at most one vote.
+    """
+    from itertools import combinations
+    eligible = {key: {band: median(values) for band, values in bins.items()}
+                for key, bins in routes.items() if len(bins) >= 3}
+    independent = {weekend_of(key[0]) for key in eligible}
+    base = dict(status='insufficient', mature_trips=len(independent),
+                minimum_needed=min_weekends, bands=[])
+    if len(independent) < min_weekends:
+        return base
+    supported = sorted({band for bins in eligible.values() for band in bins})
+    supported = [band for band in supported if len({weekend_of(k[0]) for k, bins in eligible.items()
+                                                     if band in bins}) >= min_weekends]
+    chosen = None
+    for size in range(len(supported), 1, -1):
+        for bands in combinations(supported, size):
+            common = {key: bins for key, bins in eligible.items() if all(b in bins for b in bands)}
+            weeks = {weekend_of(k[0]) for k in common}
+            if len(weeks) >= min_weekends and (chosen is None or len(weeks) > chosen[0]):
+                chosen = (len(weeks), bands, common)
+        if chosen:
+            break
+    if not chosen:
+        return base
+    count, bands, common = chosen
+    deviations = {band: defaultdict(list) for band in bands}
+    for key, bins in common.items():
+        minimum = min(bins[b] for b in bands)
+        for band in bands:
+            deviations[band][weekend_of(key[0])].append(100*(bins[band]/minimum-1))
+    output = [dict(range_days=band, journeys=count,
+                   median_above_observed_best_pct=round(median(median(v) for v in deviations[band].values()), 1))
+              for band in bands]
+    output.sort(key=lambda r: (r['median_above_observed_best_pct'], r['range_days']))
+    return dict(status='observational', mature_trips=len(independent),
+                minimum_needed=min_weekends, matched_weekends=count, bands=output)
+
+
+def provisional_window_evidence(records, as_of, travel_month=None,
+                                weekday_pattern=None, holiday=None):
+    """Early paired observations of future journeys; never call them an optimum."""
+    today = _date(as_of)
+    routes = defaultdict(lambda: defaultdict(list))
+    for item in _valid_records(records, today):
+        if item['out'] <= today:
             continue
-        eligible.append((key, {band: median(values) for band, values in bins.items()}))
-    # Only lead-time bins supported by >=min_weekends independent, matured
-    # journeys can be compared. No claims before sufficient complete journeys.
-    if len(eligible) < min_weekends:
-        return dict(status='insufficient', mature_trips=len(eligible),
-                    minimum_needed=min_weekends, bands=[])
-    penalties = defaultdict(list)
-    for _, bins in eligible:
-        minimum = min(bins.values())
-        for band, value in bins.items():
-            penalties[band].append(100 * (value/minimum - 1))
-    bands = []
-    for band, deviations in penalties.items():
-        if len(deviations) < min_weekends:
+        if travel_month is not None and _month_gap(item['out'].month, travel_month) > 1:
             continue
-        bands.append(dict(range_days=band, journeys=len(deviations),
-                          median_above_observed_best_pct=round(median(deviations), 1)))
-    bands.sort(key=lambda r: (r['median_above_observed_best_pct'], -r['journeys']))
-    if len(bands) < 2:
-        return dict(status='insufficient', mature_trips=len(eligible),
-                    minimum_needed=min_weekends, bands=bands)
-    return dict(status='observational', mature_trips=len(eligible),
-                minimum_needed=min_weekends, bands=bands)
+        if weekday_pattern is not None and (item['out'].weekday(), item['back'].weekday()) != tuple(weekday_pattern):
+            continue
+        if holiday is not None and item['holiday'] != bool(holiday):
+            continue
+        routes[(item['out'], item['back'])][item['bucket']].append(item['price'])
+    evidence = matched_window_summary(routes)
+    return dict(status='provisional' if evidence['status'] == 'observational' else 'insufficient',
+                tracked_weekends=evidence['mature_trips'], bands=evidence['bands'])
 
 
 def market_movement(records, as_of, min_weekends=6):
@@ -189,3 +225,59 @@ def market_movement(records, as_of, min_weekends=6):
     return dict(weekends=len(diffs),
                 median_change_pct=round(median(median(v) for v in diffs.values()), 1),
                 period='últimos 3 días frente a los 4–10 días anteriores')
+
+
+def airline_window_evidence(records, as_of):
+    """Separate one-way learning by airline, airport pair, weekday and season.
+
+    Do not pool incompatible legs or call future observations mature.
+    Holiday proximity is a separate context (within three calendar days).
+    """
+    from datetime import timedelta
+    from math import isfinite
+    from src.holidays import HOLIDAYS
+    cutoff = _date(as_of)
+    groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    for row in records:
+        try:
+            quoted, flight = _date(row['run_date']), _date(row['leg_date'])
+            price = float(row['price'])
+            band = lead_bucket((flight-quoted).days)
+            if (not band or not quoted < flight < cutoff or not isfinite(price)
+                    or price <= 0 or row['filter_version'] != FILTER_VERSION
+                    or row.get('status') != 'ok' or not row.get('airline')):
+                continue
+            nearby_holiday = any(flight + timedelta(days=n) in HOLIDAYS for n in range(-3,4))
+            key = (row['airline'], row['origin'], row['destination'],
+                   flight.weekday(), (flight.month-1)//3+1, nearby_holiday)
+            groups[key][(flight, flight)][band].append(price)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    results = []
+    for key, routes in sorted(groups.items()):
+        evidence = matched_window_summary(routes)
+        results.append(dict(airline=key[0], origin=key[1], destination=key[2],
+                            weekday=key[3], quarter=key[4], holiday_nearby=key[5],
+                            **evidence))
+    return results
+
+
+def render_airline_windows(records, as_of):
+    from html import escape
+    evidence = airline_window_evidence(records, as_of)
+    ready = [r for r in evidence if r['status'] == 'observational']
+    html = ['<h2>Antelación por aerolínea y trayecto</h2>']
+    if not ready:
+        html.append('<p>Todavía no hay cohortes de trayectos finalizados con suficiente '
+                    'histórico comparable por compañía, aeropuerto, día y trimestre.</p>')
+    for item in sorted(ready, key=lambda x: -x['matched_weekends'])[:6]:
+        a, b = item['bands'][0]['range_days']
+        day = ('lunes','martes','miércoles','jueves','viernes','sábado','domingo')[item['weekday']]
+        html.append(f'<p>{escape(item["airline"])} · {escape(item["origin"])}→'
+                    f'{escape(item["destination"])} · {day} · T{item["quarter"]} · '
+                    f'{"cerca de festivo" if item["holiday_nearby"] else "sin festivo cercano"} · '
+                    f'mejor intervalo observado {a}–{b} días · '
+                    f'{item["matched_weekends"]} fechas independientes.</p>')
+    html.append('<p>Datos de ida y vuelta por separado; observacional, no garantía de ahorro '
+                'ni recomendación de dividir una reserva.</p>')
+    return ''.join(html)

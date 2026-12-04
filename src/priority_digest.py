@@ -10,6 +10,7 @@ from html import escape
 from src.holidays import HOLIDAYS
 from src.family import weekend_of
 from src.budget import trip_work_dates, assess_remote_plan
+from src.booking_feedback import trip_active, weekend_active
 
 NON_TRAVEL = {'booked', 'covered', 'skipped', 'vacation', 'visiting_nl', 'holiday_break', 'outside'}
 WEEKDAY = ('lun.', 'mar.', 'mié.', 'jue.', 'vie.', 'sáb.', 'dom.')
@@ -41,7 +42,7 @@ def _family_holiday_weekends(run_date, tracked, plan):
         sat = holiday_weekend(day)
         if sat < start - timedelta(days=4) or sat > end:
             continue
-        if plan.get('weekends', {}).get(str(sat)) in NON_TRAVEL:
+        if plan.get('weekends', {}).get(str(sat)) in NON_TRAVEL or str(sat) in plan.get('partial_weekends', {}):
             continue
         groups[sat].append(day)
     return [(sat, days, tracking.get(sat)) for sat, days in sorted(groups.items())]
@@ -62,7 +63,7 @@ def render_priority_digest(run_date, coverage, trips, decisions,
                            tracking=None, family_plan=None):
     """Three decision groups, followed by a strategic NCIA holiday watch."""
     plan = family_plan or {}
-    active = [w for w in coverage if w['state'] not in NON_TRAVEL]
+    active = [w for w in coverage if w['state'] not in NON_TRAVEL and weekend_active(plan, w['weekend'])]
     active_sats = {w['weekend'] for w in active}
     # Consider *every* eligible alternative, not only the lowest-priced
     # itinerary. The prior implementation hid genuine statistical buy signals
@@ -75,7 +76,7 @@ def render_priority_digest(run_date, coverage, trips, decisions,
             continue
         saturday = w['weekend']
         for choice in w.get('choices', [cheapest]):
-            if choice.get('total') is None:
+            if choice.get('total') is None or not trip_active(plan, choice['outbound'], choice['inbound']):
                 continue
             action = decisions.get((choice['outbound'], choice['inbound']), {})
             if action.get('action') not in ('CONSIDERAR COMPRA', 'CERRAR DECISIÓN'):
@@ -97,7 +98,7 @@ def render_priority_digest(run_date, coverage, trips, decisions,
                 or trip.get('count', 0) < 2):
             continue
         sat = weekend_of(trip['outbound'])
-        if sat not in active_sats or trip['delta'] >= 0:
+        if sat not in active_sats or trip['delta'] >= 0 or not trip_active(plan, trip['outbound'], trip['inbound']):
             continue
         previous = trip['total'] - trip['delta']
         if previous <= 0:

@@ -38,3 +38,29 @@ the existing report and SQLite artifacts without resending email.
 To pause synchronization, remove only `PUENTE_SITE_TOKEN`; the original bot
 continues with its base family plan. Reverting the integration commit needs no
 history or database migration.
+
+
+## Confirmed bookings and continuous learning
+
+The Site's authenticated GET /api/bridge may now supply
+`feedback.confirmed_bookings` (or the top-level `confirmed_bookings`), a full
+snapshot of confirmed **personal** bookings, not saved candidates or buy intent.
+Each object has `status: "confirmed"`, `weekend` (ISO Saturday), `outbound`
+and/or `inbound` (ISO dates, null if missing). Optional `purchased_on` and
+`paid_fare_eur` enable retrospective comparison only when
+`fare_basis: "comparable_base_fare"` is explicitly verified. The Site must omit
+canceled bookings and must not send family members' tickets or PNRs. An empty
+array is authoritative; absence means the older bridge does not supply detail.
+
+Full bookings and covered weekends are excluded from all email opportunities;
+partial bookings show only the missing leg. The original fare monitoring and
+SQLite history continue. Paid fares are rendered only in the private SMTP
+email, not written to the public repository or report artifact. The Site's
+private implementation must export this snapshot for automatic sync; an old
+bridge still honors explicit weekend states and does not infer a purchase.
+
+Timing calibration matches the same independent weekends across lead bands,
+requires at least eight independent dates with at least three observed bands,
+and reports preliminary future-date observations separately. One-way windows
+also separate airline, origin/destination, weekday, quarter and holiday proximity.
+These are observational comparisons, not automatic changes to purchase deadlines.

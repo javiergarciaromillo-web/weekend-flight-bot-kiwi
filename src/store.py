@@ -488,3 +488,29 @@ def get_horizon_tracking(saturdays, since=None):
             if item['best_price'] is None or fare < item['best_price']:
                 item.update(best_price=fare, outbound=out, inbound=inc)
     return [result[sat] for sat in sorted(result)]
+
+
+def get_leg_learning_history(as_of):
+    """Lowest eligible airline fare per date/route/query; only successful past quotes."""
+    from src.decisions import FILTER_VERSION
+    try:
+        with get_conn() as conn:
+            rows = conn.execute("""
+                SELECT f.run_date, f.leg_date, f.origin, f.destination, f.airline,
+                       MIN(f.price), f.filter_version, q.status
+                FROM flight_observations f
+                JOIN query_observations q
+                  ON f.run_date=q.run_date AND f.filter_version=q.filter_version
+                 AND f.leg_date=q.leg_date AND f.origin=q.origin AND f.destination=q.destination
+                WHERE f.filter_version=? AND f.run_date<? AND f.leg_date<?
+                  AND f.run_date<f.leg_date AND q.status='ok' AND f.price>0
+                GROUP BY f.run_date, f.leg_date, f.origin, f.destination, f.airline,
+                         f.filter_version, q.status
+                ORDER BY f.run_date, f.leg_date
+            """, (FILTER_VERSION, str(as_of), str(as_of))).fetchall()
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return []
+        raise
+    return [dict(zip(('run_date','leg_date','origin','destination','airline',
+                      'price','filter_version','status'), r)) for r in rows]
