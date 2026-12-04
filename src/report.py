@@ -13,7 +13,7 @@ from src.planner import allowed_pair, FILTER_HISTORY_START
 from src.priority_digest import render_priority_digest
 from src.horizon import HORIZON_DAYS
 from src.promotions import render_promotions
-from src.market_learning import comparable_price, booking_window_evidence, market_movement
+from src.market_learning import comparable_price, booking_window_evidence, market_movement, provisional_window_evidence
 from src.booking_feedback import trip_active, weekend_active, render_partial_bookings
 
 
@@ -250,6 +250,17 @@ def _market_learning_panel(run_date, coverage, market_history):
                      f'{item["median_above_observed_best_pct"]:.1f} % '
                      f'sobre el mínimo observado de cada viaje · '
                      f'{item["journeys"]} trayectorias.</p>')
+    if evidence['status'] == 'insufficient':
+        early = provisional_window_evidence(rows, run_date, **filter_args)
+        html += (f'<p><b>Señal preliminar de antelación:</b> {early["tracked_weekends"]} '
+                 'fines de semana futuros con al menos tres intervalos observados. '
+                 'No son viajes finalizados ni una recomendación de cuándo comprar.</p>')
+        if early['status'] == 'provisional':
+            for band in early['bands'][:2]:
+                a, b = band['range_days']
+                html += (f'<p>{a}–{b} días · {band["median_above_observed_best_pct"]:.1f} % '
+                         f'sobre el mejor intervalo observado hasta hoy · {band["journeys"]} '
+                         'semanas emparejadas. Pueden aparecer tarifas mejores.</p>')
     html += ('<p style="font-size:10px;color:#64748b;margin:5px 0 0">'
              'Análisis descriptivo, sin información futura ni promesa '
              'de tarifa disponible. Los patrones estacionales requieren '
