@@ -42,10 +42,15 @@ def apply_feedback(plan, feedback):
         merged = apply_confirmed_bookings(merged, feedback['confirmed_bookings'])
     return merged
 
-def feedback_html(feedback):
+def feedback_html(feedback, plan=None):
+    from src.booking_feedback import trip_active
     if not feedback.get('choices') and not feedback.get('weekends'): return ''
     parts=['<section><h2>Tus decisiones en KAIROS</h2><p>Preferencias personales; comprar ahora no equivale a una reserva. Umbrales de tarifa ida y vuelta, sin extras desconocidos.</p>']
     for key,c in sorted(feedback.get('choices',{}).items()):
+        if plan is not None:
+            out, back = map(date.fromisoformat, key.split('|'))
+            if not trip_active(plan, out, back):
+                continue
         parts.append(f'<p><b>{escape(key.replace("|"," → "))}: {escape(c["action"])}</b>')
         if c.get('threshold') is not None: parts.append(f' · Umbral: {c["threshold"]:.2f} €')
         parts.append(f'<br>{escape(c.get("notes",""))}</p>')
