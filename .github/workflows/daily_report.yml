@@ -20,11 +20,16 @@ concurrency:
 jobs:
   daily-guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
       run: ${{ steps.guard.outputs.run }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check whether today's report was already sent
         id: guard
         env:
@@ -33,43 +38,7 @@ jobs:
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
         shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$FORCE_REPORT" == "true" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          today=$(TZ=Europe/Amsterdam date +%F)
-          since=$(date -u -d '3 days ago' +%FT%TZ)
-          # Check the email-producing step, not overall workflow success.
-          runs=$(gh api --method GET --paginate \
-            "repos/$REPO/actions/workflows/daily_report.yml/runs" \
-            -f branch="$BRANCH" -f status=completed -f created=">=$since" \
-            -F per_page=100 --jq '.workflow_runs[] | [.id, .run_attempt] | @tsv')
-          # Include previous attempts of a manually rerun workflow.
-          if (( GITHUB_RUN_ATTEMPT > 1 )); then
-            runs=$(printf '%s\n%s\t%s' "$runs" "$GITHUB_RUN_ID" "$((GITHUB_RUN_ATTEMPT - 1))")
-          fi
-          while IFS=$'\t' read -r run_id attempts; do
-            [[ -z "$run_id" ]] && continue
-            for ((attempt=1; attempt<=attempts; attempt++)); do
-              timestamps=$(gh api --paginate \
-                "repos/$REPO/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" \
-                --jq '.jobs[] | select(.name == "run-bot") | .steps[] | select(.name == "Run bot" and .conclusion == "success") | .started_at')
-              while IFS= read -r started; do
-                [[ -z "$started" || "$started" == "null" ]] && continue
-                report_day=$(TZ=Europe/Amsterdam date -d "$started" +%F)
-                if [[ "$report_day" == "$today" ]]; then
-                  echo "Report for $today already sent by run $run_id; skipping."
-                  echo "run=false" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-              done <<< "$timestamps"
-            done
-          done <<< "$runs"
-          echo "No successful email-producing run found for $today."
-          echo "run=true" >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/kairos_daily_guard.py
 
   run-bot:
     needs: daily-guard
