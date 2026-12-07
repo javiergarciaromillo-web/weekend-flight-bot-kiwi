@@ -272,8 +272,9 @@ def _market_learning_panel(run_date, coverage, market_history):
 
 def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=None,
                       family_plan=None, horizon_tracking=None, daily_saturdays=(),
-                      market_history=None):
+                      market_history=None, query_coverage=None):
     diagnostics = diagnostics or {}
+    query_coverage = query_coverage or {}
     decisions = decisions or {}
     pairs = sorted(pair for pair in set(pairs or [(r['outbound'], r['inbound']) for r in rows])
                    if allowed_pair(*pair))
@@ -532,9 +533,32 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
                          + flight_line(row) + '</div>')
             html += '</div>'
 
-    if failed:
-        html += '<h2 style="font-size:16px;margin-top:24px">Consultas sin verificar</h2><p style="font-size:12px">'
-        html += '<br>'.join(f'{escape(o)}→{escape(d)} · {_fmt_day(day)}' for (o, d, day), _ in sorted(failed)) + '</p>'
+    if failed or any(status == 'filtered_empty' for status in diagnostics.values()):
+        failure_labels = {
+            'provider_http_error': 'error de respuesta del proveedor',
+            'no_parsed_flights': 'el proveedor no devolvió resultados interpretables',
+            'timeout': 'tiempo de espera agotado',
+            'search_error': 'error durante la consulta',
+        }
+        filter_labels = {
+            'airline': 'aerolínea', 'stops': 'escalas',
+            'schedule': 'horario', 'price_out_of_range': 'importe no válido',
+        }
+        entries = []
+        for (origin, destination, day), status in sorted(diagnostics.items()):
+            detail = query_coverage.get((origin, destination, day), {})
+            prefix = f'{escape(origin)}→{escape(destination)} · {_fmt_day(day)}'
+            if status == 'failed':
+                reason = failure_labels.get(detail.get('failure_reason'), 'consulta sin verificar')
+                entries.append(f'{prefix}: <b>sin verificar</b> ({reason})')
+            elif status == 'filtered_empty':
+                counts = detail.get('rejections', {})
+                reasons = ', '.join(f'{label}: {counts[key]}' for key, label in filter_labels.items()
+                                    if counts.get(key))
+                suffix = f' ({escape(reasons)})' if reasons else ''
+                entries.append(f'{prefix}: <b>sin resultados compatibles</b>{suffix}')
+        html += ('<h2 style="font-size:16px;margin-top:24px">Cobertura por trayecto</h2>'
+                 '<p style="font-size:12px">' + '<br>'.join(entries) + '</p>')
     html += _monthly_budget(horizon_tracking, coverage, family_plan)
     used_holidays = sorted({d for t in bridges for d in holiday_dates(t['outbound'], t['inbound'])})
     html += ('<div style="border-top:1px solid #e2e8f0;margin-top:24px;padding-top:12px;'

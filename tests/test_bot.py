@@ -275,7 +275,7 @@ class StoreTests(unittest.TestCase):
                    outbound_departure='5:00 PM', outbound_arrival='7:00 PM')
         inc = dict(out, origin='BCN', destination='AMS',
                    leg_date=pair[1], leg_type='inbound', price=50)
-        def operational(pairs, diagnostics):
+        def operational(pairs, diagnostics, coverage):
             diagnostics[key] = 'ok'
             return [out, inc]
         with (tempfile.TemporaryDirectory() as folder, patch.object(app, 'init_db'), 
