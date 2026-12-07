@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 from typing import List, Tuple
 from datetime import date, datetime
@@ -173,14 +174,25 @@ def _is_stops_line(text: str) -> bool:
 
 
 def _extract_price_from_line(text: str) -> float | None:
-    m = re.search(r"€\s?(\d{2,4}(?:[.,]\d{1,2})?)", text)
+    # Consume the full numeric token; never read €20,000 as €20.00.
+    m = re.search(r"([-+]?)€\s*([-+]?)\s*([0-9]{1,3}(?: [0-9]{3})+(?:[.,][0-9]{1,2})?(?![0-9.,])|[0-9][0-9.,]*)", text)
     if not m:
         return None
-
-    try:
-        return float(m.group(1).replace(",", "."))
-    except ValueError:
+    left_sign, right_sign, amount = m.groups()
+    amount = amount.replace(" ", "")
+    if left_sign and right_sign:
         return None
+    if re.fullmatch(r"[0-9]+(?:[.,][0-9]{1,2})?", amount):
+        normalized = amount.replace(",", ".")
+    else:
+        grouped = re.fullmatch(r"([0-9]{1,3})([.,])([0-9]{3}(?:\2[0-9]{3})*)(?:([.,])([0-9]{1,2}))?", amount)
+        if not grouped:
+            return None
+        first, separator, groups, decimal_separator, cents = grouped.groups()
+        if decimal_separator == separator:
+            return None
+        normalized = first + groups.replace(separator, "") + ("." + cents if cents else "")
+    return float((left_sign or right_sign) + normalized)
 
 
 def _prepare_lines(page_text: str) -> list[str]:
@@ -298,6 +310,7 @@ def _filter_relevant_flights(
     origin: str,
     destination: str,
     allow_klm_from_ams: bool = True,
+    rejections: Counter | None = None,
 ) -> list[dict]:
     filtered: list[dict] = []
 
@@ -309,21 +322,22 @@ def _filter_relevant_flights(
         if allow_klm_from_ams and airline == "klm":
             airline_ok = origin == "AMS" or destination == "AMS"
 
+        reason = None
         if not airline_ok:
-            continue
+            reason = "airline"
+        elif row["stops"].lower() != "nonstop":
+            reason = "stops"
+        elif not _departure_ok(leg_date, row["departure_time"],
+                               "outbound" if destination == "BCN" else "inbound",
+                               row.get("arrival_time")):
+            reason = "schedule"
+        elif not (0 < row["price"] <= 2000):
+            reason = "price_out_of_range"
 
-        if row["stops"].lower() != "nonstop":
-            continue
-
-        if not _departure_ok(leg_date, row["departure_time"],
-                             "outbound" if destination == "BCN" else "inbound",
-                             row.get("arrival_time")):
-            continue
-
-        if not (30 <= row["price"] <= 2000):
-            continue
-
-        filtered.append(row)
+        if reason is None:
+            filtered.append(row)
+        elif rejections is not None:
+            rejections[reason] += 1
 
     filtered.sort(key=lambda r: (r["price"], r["departure_time"]))
     return filtered
@@ -382,6 +396,13 @@ def _save_debug(
     txt_path.write_text("\n".join(log_lines), encoding="utf-8")
 
 
+class LegSearchError(Exception):
+    """Fixed diagnostic codes only; no provider content in report artifacts."""
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _run_one_leg_search(
     page,
     origin: str,
@@ -390,6 +411,7 @@ def _run_one_leg_search(
     weekend_outbound: date,
     weekend_inbound: date,
     allow_klm_from_ams: bool = True,
+    coverage: dict | None = None,
 ) -> list[dict]:
     label = (
         f"{origin}_{destination}_{leg_date.isoformat()}_"
@@ -406,6 +428,8 @@ def _run_one_leg_search(
     print(f"[INFO] Opening {url}")
 
     response = page.goto(url, wait_until="networkidle", timeout=90000)
+    if response and response.status >= 400:
+        raise LegSearchError("provider_http_error")
 
     page.wait_for_timeout(10000)
     _maybe_handle_google_interstitials(page)
@@ -420,12 +444,14 @@ def _run_one_leg_search(
 
     page_text = _collect_page_text(page)
     parsed_rows = _extract_flight_blocks(page_text, origin=origin, destination=destination)
+    rejections = Counter()
     filtered_rows = _filter_relevant_flights(
         rows=parsed_rows,
         leg_date=leg_date,
         origin=origin,
         destination=destination,
         allow_klm_from_ams=allow_klm_from_ams,
+        rejections=rejections,
     )
 
     _save_debug(
@@ -439,7 +465,10 @@ def _run_one_leg_search(
     )
 
     if not parsed_rows:
-        raise ValueError("No flight blocks parsed; availability could not be verified")
+        raise LegSearchError("no_parsed_flights")
+    if coverage is not None:
+        coverage.update(parsed_count=len(parsed_rows), matched_count=len(filtered_rows),
+                        rejections=dict(rejections))
 
     results: list[dict] = []
 
@@ -509,6 +538,7 @@ def search_google_flights(
     pairs: List[Tuple[date, date]],
     allow_klm_from_ams: bool = True,
     diagnostics: dict | None = None,
+    coverage: dict | None = None,
 ) -> list[dict]:
     pairs = [pair for pair in pairs if allowed_pair(*pair)]
     DEBUG_DIR.mkdir(parents=True, exist_ok=True)
@@ -551,10 +581,12 @@ def search_google_flights(
         def query(key, attempt):
             origin, destination, leg_date = key
             outbound, inbound = queries[key]
+            observation = {"attempts": attempt}
             try:
                 leg_rows = _run_one_leg_search(
                     page, origin, destination, leg_date, outbound, inbound,
                     allow_klm_from_ams=allow_klm_from_ams,
+                    coverage=observation,
                 )
                 cache[key] = leg_rows
                 statuses[key] = "ok" if leg_rows else "filtered_empty"
@@ -564,6 +596,14 @@ def search_google_flights(
                 print(f"[ERROR] Search {origin}->{destination} {leg_date} attempt {attempt}/3: {e}")
                 cache[key] = []
                 statuses[key] = "failed"
+                if isinstance(e, LegSearchError):
+                    observation["failure_reason"] = e.reason
+                elif isinstance(e, PlaywrightTimeoutError):
+                    observation["failure_reason"] = "timeout"
+                else:
+                    observation["failure_reason"] = "search_error"
+            if coverage is not None:
+                coverage[key] = observation
 
         for key in queries:
             query(key, 1)

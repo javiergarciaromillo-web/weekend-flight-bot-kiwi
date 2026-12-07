@@ -45,7 +45,8 @@ def main() -> None:
 
     print("[INFO] Scraping scheduled flight dates once...")
     diagnostics = {}
-    rows = search_google_flights(pairs, diagnostics=diagnostics)
+    query_coverage = {}
+    rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
 
     # Save and report only the final observations after all recovery attempts.
     for outbound, inbound in pairs:
@@ -83,7 +84,7 @@ def main() -> None:
     html = build_html_report(run_date, rows, pairs=pairs, diagnostics=diagnostics,
                              decisions=decisions, family_plan=family_plan,
                              horizon_tracking=radar, daily_saturdays=daily_saturdays,
-                             market_history=market_history)
+                             market_history=market_history, query_coverage=query_coverage)
 
     airline = render_airline_windows(get_leg_learning_history(run_date), run_date)
     html = html.replace('</body>', airline + '</body>') if '</body>' in html else html + airline
@@ -116,7 +117,8 @@ def main() -> None:
         'horizon_tracking': radar,
         'flights': rows,
         'decisions': [dict(outbound=o, inbound=i, **d) for (o, i), d in decisions.items()],
-        'queries': [dict(origin=o, destination=d, date=day, status=status)
+        'queries': [dict(origin=o, destination=d, date=day, status=status,
+                         **query_coverage.get((o, d, day), {}))
                     for (o, d, day), status in diagnostics.items()],
         'learning': [o for o in get_latest_learning_opportunities(limit=100)
                      if o['run_date'] == str(run_date)],
