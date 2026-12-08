@@ -2,15 +2,17 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import json
+import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from src.horizon import HORIZON_DAYS, active_promotions, monitoring_plan
+from src.horizon import HORIZON_DAYS, monitoring_plan
 from src.scrapers.google_flights_ui import search_google_flights
 from src.report import build_html_report
 from src.emailer import send_email_html
+from src.report_delivery import stage_email
 from src.store import init_db, save_weekend_snapshot, get_latest_learning_opportunities, get_horizon_tracking, get_market_learning_history
-from src.store import save_flight_observations, record_booking_decisions
+from src.store import save_flight_observations, record_booking_decisions, trip_coverage_complete
 from src.family import joined_pairs, load_plan
 from src.learning import save_sampled_weekends
 from src.puente import local_feedback, apply_feedback, feedback_html
@@ -30,9 +32,6 @@ def main() -> None:
     planning_start = max(run_date, date.fromisoformat(family_plan['required_from'])) if family_plan.get('required_from') else run_date
 
     print(f"[INFO] Planning rolling {HORIZON_DAYS}-day fare monitoring...")
-    campaigns = active_promotions(run_date)
-    if campaigns:
-        print(f"[INFO] Enhanced campaign sampling: {campaigns}")
     baseline_pairs, visible_saturdays, daily_saturdays, sampled_saturdays = monitoring_plan(
         run_date, planning_start, family_plan=family_plan,
     )
@@ -72,6 +71,7 @@ def main() -> None:
             best_outbound=best_out,
             best_inbound=best_in,
             best_combo=best_combo,
+            coverage_complete=trip_coverage_complete(outbound, inbound, diagnostics),
         )
 
     save_sampled_weekends(run_date, rows, baseline_pairs, daily_saturdays=daily_saturdays)
@@ -89,13 +89,6 @@ def main() -> None:
     airline = render_airline_windows(get_leg_learning_history(run_date), run_date)
     html = html.replace('</body>', airline + '</body>') if '</body>' in html else html + airline
 
-    if campaigns:
-        campaign_note = '<p><strong>KAIROS — vigilancia promocional reforzada:</strong> ' + '; '.join(
-            f'{name} (fechas vigiladas hasta {until.isoformat()})'
-            for name, until in campaigns
-        ) + '. Precios observados, no descuentos garantizados; confirmar tarifa final y equipaje en la aerolínea.</p>'
-        html = html.replace('</body>', campaign_note + '</body>') if '</body>' in html else html + campaign_note
-
     personal = feedback_html(feedback, family_plan)
     if personal:
         html = html.replace('</body>', personal + '</body>') if '</body>' in html else html + personal
@@ -110,8 +103,7 @@ def main() -> None:
         'pairs': pairs,
         'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},
         'monitoring_days': HORIZON_DAYS,
-        'active_promotions': [dict(name=name, monitoring_until=until)
-                              for name, until in campaigns],
+        'active_promotions': [],  # Legacy sampling banner field; official terms live in the catalogue.
         'daily_weekends': daily_saturdays,
         'sampled_weekends_today': sampled_saturdays,
         'horizon_tracking': radar,
@@ -132,11 +124,18 @@ def main() -> None:
                   'de semana recibidos. Una intención de compra no confirma una reserva.</p>')
     if review:
         html = html.replace('</body>', review + '</body>') if '</body>' in html else html + review
-    print("[INFO] Sending email...")
-    send_email_html(
-        subject=f"Weekend Flight Report {run_date.isoformat()}",
-        html_body=html,
-    )
+    private_email_path = os.environ.get("KAIROS_PRIVATE_EMAIL_PATH")
+    if private_email_path:
+        # The workflow delivers independently; never ship this private copy as an artifact.
+        stage_email(Path(private_email_path), run_date, html)
+        print("[INFO] Report ready for separate publication and email.")
+    else:
+        # Preserve standalone command behavior.
+        print("[INFO] Sending email...")
+        send_email_html(
+            subject=f"Weekend Flight Report {run_date.isoformat()}",
+            html_body=html,
+        )
 
     print("[INFO] Finished.")
 

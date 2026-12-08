@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 from typing import List, Tuple
 from datetime import date, datetime
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
@@ -51,8 +52,6 @@ def _maybe_handle_google_interstitials(page) -> None:
             "button:has-text('No thanks')",
             "button:has-text('Ahora no')",
             "button:has-text('Not now')",
-            "text='Proceed anyway'",
-            "text='Continue anyway'",
         ],
         timeout=3000,
     )
@@ -201,9 +200,11 @@ def _prepare_lines(page_text: str) -> list[str]:
     return [line for line in lines if line]
 
 
-def _extract_flight_blocks(page_text: str, origin: str, destination: str) -> list[dict]:
+def _extract_flight_blocks(page_text: str, origin: str, destination: str,
+                           evidence: dict | None = None) -> list[dict]:
     lines = _prepare_lines(page_text)
     rows: list[dict] = []
+    matching = incomplete = unknown_route = other_route = 0
 
     i = 0
     while i < len(lines):
@@ -244,6 +245,7 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str) -> lis
         j += 1
 
         route_found = False
+        route_line_seen = False
         stops_value = None
         price_value = None
 
@@ -256,6 +258,8 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str) -> lis
                 break
             raw_block_lines.append(lines[k])
 
+            if re.fullmatch(r"[A-Z]{3}-[A-Z]{3}", lines[k]):
+                route_line_seen = True
             if not route_found and _is_route_line(lines[k], origin, destination):
                 route_found = True
                 continue
@@ -269,6 +273,15 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str) -> lis
                 if maybe_price is not None:
                     price_value = maybe_price
                     break
+
+        if route_found:
+            matching += 1
+            if stops_value is None or price_value is None:
+                incomplete += 1
+        elif route_line_seen:
+            other_route += 1
+        else:
+            unknown_route += 1
 
         if route_found and stops_value is not None and price_value is not None:
             rows.append(
@@ -301,6 +314,9 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str) -> lis
         seen.add(key)
         deduped.append(row)
 
+    if evidence is not None:
+        evidence.update(card_count=matching, incomplete_cards=incomplete,
+                        unknown_route_cards=unknown_route, other_route_cards=other_route)
     return deduped
 
 
@@ -398,9 +414,40 @@ def _save_debug(
 
 class LegSearchError(Exception):
     """Fixed diagnostic codes only; no provider content in report artifacts."""
-    def __init__(self, reason):
+    def __init__(self, reason, status="failed", retryable=False):
         super().__init__(reason)
         self.reason = reason
+        self.status = status
+        self.retryable = retryable
+
+
+def _read_evidence(page, text, origin, destination, leg_date):
+    parsed_url = urlparse(page.url)
+    hostname = (parsed_url.hostname or "").lower()
+    lines = {line.casefold() for line in _prepare_lines(text)}
+    if (parsed_url.path.startswith("/sorry/") or
+            lines & {"our systems have detected unusual traffic from your computer network",
+                     "verify that you're not a robot", "access denied"}):
+        raise LegSearchError("provider_denied", "provider_denied")
+    if hostname == "consent.google.com":
+        raise LegSearchError("provider_interstitial", "provider_denied")
+    explicit_query = parse_qs(parsed_url.query).get("q", [""])[0]
+    explicit = re.search(r"\bfrom\s+([A-Z]{3})\s+to\s+([A-Z]{3})\s+on\s+(\d{4}-\d{2}-\d{2})\b",
+                         explicit_query, re.I)
+    if explicit and tuple(value.upper() for value in explicit.groups()) != (
+            origin, destination, leg_date.isoformat()):
+        raise LegSearchError("route_or_date_mismatch")
+    if lines & {"this date is not available for booking yet", "flights are not yet available for this date",
+                "booking is not yet open for this date"}:
+        raise LegSearchError("booking_not_open", "not_yet_available")
+    evidence = {}
+    rows = _extract_flight_blocks(text, origin=origin, destination=destination, evidence=evidence)
+    explicit_empty = (not (evidence["card_count"] or evidence["other_route_cards"] or
+                           evidence["unknown_route_cards"]) and
+                      bool(lines & {"no flights found", "no flights found.",
+                                    "no flights match your search", "no flights match your search."}))
+    loading = bool(lines & {"loading flights", "loading flights...", "searching for flights..."})
+    return rows, evidence, explicit_empty, loading
 
 
 def _run_one_leg_search(
@@ -427,23 +474,42 @@ def _run_one_leg_search(
 
     print(f"[INFO] Opening {url}")
 
-    response = page.goto(url, wait_until="networkidle", timeout=90000)
+    response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
     if response and response.status >= 400:
-        raise LegSearchError("provider_http_error")
+        code = response.status
+        if code in {401, 403, 429}:
+            raise LegSearchError("provider_http_denied", "provider_denied")
+        raise LegSearchError("provider_http_error", retryable=code == 408 or 500 <= code <= 599)
 
-    page.wait_for_timeout(10000)
-    _maybe_handle_google_interstitials(page)
-    page.wait_for_timeout(3000)
-
-    for _ in range(3):
-        try:
-            page.mouse.wheel(0, 3000)
-        except Exception:
-            pass
-        page.wait_for_timeout(2000)
-
-    page_text = _collect_page_text(page)
-    parsed_rows = _extract_flight_blocks(page_text, origin=origin, destination=destination)
+    # Only dismiss Google's ordinary consent dialog. Never attempt access
+    # after a denial or solve a bot/interstitial challenge.
+    if urlparse(page.url).hostname == "consent.google.com":
+        _maybe_handle_google_interstitials(page)
+        page.wait_for_timeout(1000)
+    previous = None
+    consistent_samples = 0
+    stable = False
+    for poll in range(7):
+        page_text = _collect_page_text(page)
+        parsed_rows, evidence, explicit_empty, loading = _read_evidence(
+            page, page_text, origin, destination, leg_date)
+        ready = (evidence["card_count"] > 0 and not evidence["incomplete_cards"]
+                 and not evidence["unknown_route_cards"]
+                 and not evidence["other_route_cards"] and not loading) or explicit_empty
+        signature = (tuple((r["airline"], r["departure_time"], r["arrival_time"], r["stops"], r["price"])
+                           for r in parsed_rows), tuple(evidence.values()), explicit_empty)
+        consistent_samples = ((consistent_samples + 1) if signature == previous else 1) if ready else 0
+        if consistent_samples >= 3:
+            stable = True
+            break
+        previous = signature if ready else None
+        if poll < 6:
+            if evidence["card_count"]:
+                try:
+                    page.mouse.wheel(0, 3000)
+                except Exception:
+                    pass
+            page.wait_for_timeout(1250)
     rejections = Counter()
     filtered_rows = _filter_relevant_flights(
         rows=parsed_rows,
@@ -454,21 +520,32 @@ def _run_one_leg_search(
         rejections=rejections,
     )
 
-    _save_debug(
-        page=page,
-        safe_label=safe_label,
-        url=url,
-        response_status=str(response.status if response else "unknown"),
-        page_text=page_text,
-        parsed_rows=parsed_rows,
-        filtered_rows=filtered_rows,
-    )
-
-    if not parsed_rows:
-        raise LegSearchError("no_parsed_flights")
     if coverage is not None:
-        coverage.update(parsed_count=len(parsed_rows), matched_count=len(filtered_rows),
+        coverage.update(evidence, parsed_count=len(parsed_rows), matched_count=len(filtered_rows),
                         rejections=dict(rejections))
+    # A diagnostic capture failure must never turn a readable quote into a failed query.
+    try:
+        _save_debug(
+            page=page,
+            safe_label=safe_label,
+            url=url,
+            response_status=str(response.status if response else "unknown"),
+            page_text=page_text,
+            parsed_rows=parsed_rows,
+            filtered_rows=filtered_rows,
+        )
+    except Exception:
+        print("[WARN] Could not save local flight debug capture")
+    if explicit_empty and stable:
+        if coverage is not None:
+            coverage["result_reason"] = "provider_empty"
+        return []
+    if not stable and (evidence["card_count"] or evidence["unknown_route_cards"]):
+        raise LegSearchError("incomplete_or_unstable_cards", "partial", retryable=True)
+    if not stable and evidence["other_route_cards"]:
+        raise LegSearchError("route_or_date_mismatch")
+    if not stable or not parsed_rows:
+        raise LegSearchError("no_parsed_flights", retryable=True)
 
     results: list[dict] = []
 
@@ -510,7 +587,7 @@ def _bind_leg(rows, outbound, inbound):
 def recover_failed_queries(pairs, rows, diagnostics, later_rows, later_diagnostics):
     """Reuse successful learning queries while retaining route/airline filters."""
     recovered = {key for key, status in diagnostics.items()
-                 if status == 'failed' and later_diagnostics.get(key) in {'ok', 'filtered_empty'}}
+                 if status in {'failed', 'partial'} and later_diagnostics.get(key) in {'ok', 'filtered_empty'}}
     if not recovered:
         return rows
     # Learning repeats a leg across combinations. Deduplicate before rebinding.
@@ -569,7 +646,9 @@ def search_google_flights(
 
         cache = {}
         statuses = {}
+        retryable = {}
         queries = {}
+        blocked = False
         for weekend_outbound, weekend_inbound in pairs:
             for airport in ["AMS", "RTM"]:
                 for origin, destination, leg_date in (
@@ -579,29 +658,55 @@ def search_google_flights(
                     queries.setdefault((origin, destination, leg_date), (weekend_outbound, weekend_inbound))
 
         def query(key, attempt):
+            nonlocal blocked
             origin, destination, leg_date = key
             outbound, inbound = queries[key]
+            if blocked:
+                # Do not probe more dates after a provider explicitly denies access.
+                if key not in statuses:
+                    cache[key] = []
+                    statuses[key] = "provider_denied"
+                    retryable[key] = False
+                    if coverage is not None:
+                        coverage[key] = {"attempts": 0, "failure_reason": "provider_denied"}
+                return
             observation = {"attempts": attempt}
+            attempt_page = page if attempt == 1 else None
             try:
+                if attempt_page is None:
+                    attempt_page = context.new_page()
                 leg_rows = _run_one_leg_search(
-                    page, origin, destination, leg_date, outbound, inbound,
+                    attempt_page, origin, destination, leg_date, outbound, inbound,
                     allow_klm_from_ams=allow_klm_from_ams,
                     coverage=observation,
                 )
                 cache[key] = leg_rows
                 statuses[key] = "ok" if leg_rows else "filtered_empty"
+                retryable[key] = False
                 if attempt > 1:
                     print(f"[INFO] Recovered {origin}->{destination} {leg_date} on attempt {attempt}")
             except Exception as e:
-                print(f"[ERROR] Search {origin}->{destination} {leg_date} attempt {attempt}/3: {e}")
                 cache[key] = []
                 statuses[key] = "failed"
+                retryable[key] = False
                 if isinstance(e, LegSearchError):
+                    statuses[key] = e.status
+                    blocked = e.status == "provider_denied"
+                    retryable[key] = e.retryable
                     observation["failure_reason"] = e.reason
                 elif isinstance(e, PlaywrightTimeoutError):
+                    retryable[key] = True
                     observation["failure_reason"] = "timeout"
                 else:
                     observation["failure_reason"] = "search_error"
+                print(f"[ERROR] Search {origin}->{destination} {leg_date} attempt {attempt}/3: "
+                      f"{observation['failure_reason']}")
+            finally:
+                if attempt > 1 and attempt_page is not None:
+                    try:
+                        attempt_page.close()
+                    except Exception:
+                        print("[WARN] Could not close flight retry page")
             if coverage is not None:
                 coverage[key] = observation
 
@@ -610,7 +715,9 @@ def search_google_flights(
         # Retry once the other dates have been visited, rather than hammering
         # the same failing page. Never retry a verified filtered-empty result.
         for attempt, delay_ms in [(2, 2000), (3, 5000)]:
-            failed = [key for key in queries if statuses[key] == "failed"]
+            if blocked:
+                break
+            failed = [key for key in queries if retryable[key]]
             if not failed:
                 break
             page.wait_for_timeout(delay_ms)

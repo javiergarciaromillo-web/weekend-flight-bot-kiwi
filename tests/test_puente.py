@@ -49,7 +49,23 @@ class BridgeTests(unittest.TestCase):
  def test_workflow_keeps_mail_and_backups(self):
   import yaml
   steps=yaml.safe_load(Path('.github/workflows/daily_report.yml').read_text())['jobs']['run-bot']['steps'];names=[s['name'] for s in steps]
-  self.assertLess(names.index('Run bot'),names.index('Sync Puente after email (optional)'))
-  for n in ['Read Puente preferences (optional)','Sync Puente after email (optional)']:self.assertTrue(steps[names.index(n)]['continue-on-error'])
-  for n in ['Save historical DB cache','Upload DB','Upload report and observations']:self.assertIn('always()',steps[names.index(n)]['if'])
-  self.assertEqual(steps[names.index('Run bot')]['run'].strip(),'python -m src.main')
+  collect=steps[names.index('Collect fares and prepare report')]
+  publish=steps[names.index('Publish current report to Puente')]
+  email=steps[names.index('Run bot')]
+  guard=steps[names.index('Guard report email on workflow retries')]
+  self.assertLess(names.index(collect['name']),names.index(publish['name']))
+  self.assertLess(names.index(publish['name']),names.index(email['name']))
+  self.assertTrue(steps[names.index('Read Puente preferences (optional)')]['continue-on-error'])
+  self.assertFalse(publish.get('continue-on-error',False))
+  self.assertIn("!cancelled() && steps.collect.outcome == 'success'",guard['if'])
+  self.assertIn("!cancelled() && steps.delivery_guard.outputs.run == 'true'",email['if'])
+  self.assertIn("GITHUB_RUN_ATTEMPT",guard['run'])
+  self.assertIn("kairos_daily_guard.py",guard['run'])
+  self.assertEqual(guard['env']['FORCE_REPORT'],'false')
+  self.assertNotIn('GMAIL_SMTP_USER',collect.get('env',{}))
+  self.assertIn('python -m src.main',collect['run'])
+  self.assertEqual(publish['run'],'python -m src.report_delivery publish')
+  self.assertIn('python -m src.report_delivery send',email['run'])
+  for n in ['Save historical DB cache','Upload DB','Upload report and observations']:
+   self.assertIn('always()',steps[names.index(n)]['if'])
+  self.assertEqual(steps[names.index('Upload report and observations')]['with']['path'],'data/report/')
