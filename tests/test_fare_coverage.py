@@ -45,8 +45,10 @@ class FareCoverageTests(unittest.TestCase):
     def test_http_failure_classified_without_attempting_to_read_page(self):
         page = MagicMock()
         page.goto.return_value.status = 403
-        with self.assertRaisesRegex(scraper.LegSearchError, "provider_http_error"):
+        with self.assertRaisesRegex(scraper.LegSearchError, "provider_http_denied") as captured:
             scraper._run_one_leg_search(page, "AMS", "BCN", THU, THU, MON)
+        self.assertEqual(captured.exception.status, "provider_denied")
+        self.assertFalse(captured.exception.retryable)
         page.wait_for_timeout.assert_not_called()
 
     def test_main_exports_low_fare_filtered_and_failed_as_distinct(self):
@@ -84,7 +86,6 @@ class FareCoverageTests(unittest.TestCase):
                      patch.object(scraper, "_save_debug"), \
                      patch.multiple(main, local_feedback=MagicMock(return_value={}),
                          load_plan=MagicMock(return_value={}), apply_feedback=MagicMock(return_value={}),
-                         active_promotions=MagicMock(return_value=[]),
                          monitoring_plan=MagicMock(return_value=([(THU, MON)], [], [], [])),
                          joined_pairs=MagicMock(return_value=[]), save_weekend_snapshot=MagicMock(),
                          save_sampled_weekends=MagicMock(), save_flight_observations=MagicMock(),

@@ -69,9 +69,14 @@ def _leg(rows, diagnostics, leg_date, outbound):
         return '<br>'.join(_flight(r) for r in sorted(rows, key=lambda r: r['price'])[:2])
     keys = [(airport, 'BCN', leg_date) if outbound else ('BCN', airport, leg_date)
             for airport in ['AMS', 'RTM']]
-    if any(diagnostics.get(key) == 'failed' for key in keys):
+    statuses = {diagnostics.get(key) for key in keys}
+    if 'partial' in statuses:
+        return 'Resultados parciales: disponibilidad sin verificar'
+    if 'provider_denied' in statuses or 'failed' in statuses:
         return 'Consulta fallida: disponibilidad sin verificar'
-    if all(diagnostics.get(key) == 'filtered_empty' for key in keys):
+    if 'not_yet_available' in statuses:
+        return 'La fecha aún no está abierta a la venta según el proveedor'
+    if statuses == {'filtered_empty'}:
         return 'Sin opciones que cumplan los filtros'
     return 'Sin resultados verificados'
 
@@ -98,6 +103,10 @@ def _horizon_radar(tracking, daily_saturdays=()):
             status = 'Todavía sin consultar; primera muestra pendiente en el calendario escalonado'
         elif item['best_price'] is None:
             status = f'Sin precio completo verificado (consulta {escape(str(item["checked_at"]))})'
+            if item.get('last_verified_status') == 'not_current':
+                stamp = item.get('last_verified_at') or item['last_verified_on']
+                status += (f'<br>Último precio verificado: {_price(item["last_verified_price"])} '
+                           f'({escape(str(stamp))}; sin actualizar)')
         else:
             status = (f'<b>{_price(item["best_price"])}</b>'
                       f' · visto el {escape(str(item["checked_at"]))}'
@@ -405,7 +414,8 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
         return result + '</table>'
 
     complete = sorted([t for t in trips if t['total'] is not None], key=lambda t: t['total'])
-    failed = [(key, status) for key, status in diagnostics.items() if status == 'failed']
+    failed = [(key, status) for key, status in diagnostics.items()
+              if status in {'failed', 'partial', 'provider_denied'}]
     html = ('<html><head><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<style>@media screen and (max-width:540px){'
             '.table-head{display:none}.trip-row{display:block;position:relative}'
@@ -533,9 +543,14 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
                          + flight_line(row) + '</div>')
             html += '</div>'
 
-    if failed or any(status == 'filtered_empty' for status in diagnostics.values()):
+    if any(status != 'ok' for status in diagnostics.values()):
         failure_labels = {
             'provider_http_error': 'error de respuesta del proveedor',
+            'provider_http_denied': 'el proveedor denegó el acceso',
+            'provider_denied': 'el proveedor denegó el acceso',
+            'provider_interstitial': 'intersticial del proveedor',
+            'route_or_date_mismatch': 'la ruta o fecha no coincide',
+            'incomplete_or_unstable_cards': 'fichas incompletas o todavía en carga',
             'no_parsed_flights': 'el proveedor no devolvió resultados interpretables',
             'timeout': 'tiempo de espera agotado',
             'search_error': 'error durante la consulta',
@@ -548,10 +563,16 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
         for (origin, destination, day), status in sorted(diagnostics.items()):
             detail = query_coverage.get((origin, destination, day), {})
             prefix = f'{escape(origin)}→{escape(destination)} · {_fmt_day(day)}'
-            if status == 'failed':
+            if status in {'failed', 'provider_denied', 'partial'}:
                 reason = failure_labels.get(detail.get('failure_reason'), 'consulta sin verificar')
-                entries.append(f'{prefix}: <b>sin verificar</b> ({reason})')
+                label = 'resultado parcial' if status == 'partial' else 'sin verificar'
+                entries.append(f'{prefix}: <b>{label}</b> ({reason})')
+            elif status == 'not_yet_available':
+                entries.append(f'{prefix}: <b>fecha todavía no abierta a la venta</b>')
             elif status == 'filtered_empty':
+                if detail.get('result_reason') == 'provider_empty':
+                    entries.append(f'{prefix}: <b>el proveedor no mostró vuelos</b>')
+                    continue
                 counts = detail.get('rejections', {})
                 reasons = ', '.join(f'{label}: {counts[key]}' for key, label in filter_labels.items()
                                     if counts.get(key))

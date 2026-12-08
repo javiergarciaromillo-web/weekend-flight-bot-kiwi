@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 
 DB_PATH = Path("data/prices.db")
+COMPLETE_QUERY_STATUSES = frozenset({"ok", "filtered_empty"})
+
+
+def trip_coverage_complete(outbound, inbound, diagnostics):
+    keys = ([(airport, "BCN", outbound) for airport in ("AMS", "RTM")] +
+            [("BCN", airport, inbound) for airport in ("AMS", "RTM")])
+    return all(diagnostics.get(key) in COMPLETE_QUERY_STATUSES for key in keys)
 
 
 def get_conn():
@@ -71,6 +79,16 @@ def init_db():
         if col not in cols:
             cur.execute(f"ALTER TABLE learning_prices ADD COLUMN {col} {col_type}")
 
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS verified_weekend_prices (
+            run_date TEXT NOT NULL,
+            outbound TEXT NOT NULL,
+            inbound TEXT NOT NULL,
+            best_combo REAL NOT NULL,
+            observed_at TEXT,
+            PRIMARY KEY (run_date, outbound, inbound)
+        )
+    """)
     conn.commit()
     conn.close()
     init_decision_tables()
@@ -83,13 +101,34 @@ def save_weekend_snapshot(
     best_outbound,
     best_inbound,
     best_combo,
+    *,
+    coverage_complete=True,
 ):
     conn = get_conn()
     cur = conn.cursor()
+    key = (str(run_date), str(outbound), str(inbound))
+    if coverage_complete and best_combo is not None:
+        cur.execute(
+            "INSERT OR REPLACE INTO verified_weekend_prices VALUES (?, ?, ?, ?, ?)",
+            (*key, best_combo, datetime.now(timezone.utc).isoformat()),
+        )
+    if not coverage_complete:
+        # Older same-day snapshots have no timestamp; retain them only if an
+        # existing complete booking observation corroborates the price.
+        from src.decisions import FILTER_VERSION
+        cur.execute("""
+            INSERT OR IGNORE INTO verified_weekend_prices
+            SELECT w.run_date, w.outbound, w.inbound, w.best_combo, NULL
+            FROM weekend_prices w JOIN booking_decisions d
+              ON (w.run_date,w.outbound,w.inbound)=(d.run_date,d.outbound,d.inbound)
+            WHERE (w.run_date,w.outbound,w.inbound)=(?,?,?)
+              AND d.filter_version=? AND d.coverage_complete=1 AND w.best_combo=d.price
+        """, (*key, FILTER_VERSION))
+        best_combo = None
 
     cur.execute(
         "DELETE FROM weekend_prices WHERE run_date = ? AND outbound = ? AND inbound = ?",
-        (str(run_date), str(outbound), str(inbound)),
+        key,
     )
     cur.execute(
         """
@@ -374,14 +413,16 @@ def save_flight_observations(run_date, rows, diagnostics):
         if key not in unique or row['price'] < unique[key][0]:
             unique[key] = (row['price'], row.get('source_url', ''))
     with get_conn() as conn:
-        # Replace queried scopes so same-day retries do not retain vanished options.
-        scopes = {(str(day), o, d) for o, d, day in diagnostics}
-        scopes.update((k[2], k[3], k[4]) for k in unique)
+        # Only a verified result may replace prior observations for this scope.
+        observed_status = {(str(day), o, d): status for (o, d, day), status in diagnostics.items()}
+        scopes = {key for key, status in observed_status.items() if status in COMPLETE_QUERY_STATUSES}
+        scopes.update((k[2], k[3], k[4]) for k in unique if (k[2], k[3], k[4]) not in observed_status)
         for day, origin, destination in scopes:
             conn.execute('DELETE FROM flight_observations WHERE run_date=? AND filter_version=? AND leg_date=? AND origin=? AND destination=?',
                          (str(run_date), FILTER_VERSION, day, origin, destination))
         conn.executemany('INSERT OR REPLACE INTO flight_observations VALUES (?,?,?,?,?,?,?,?,?,?)',
-                         [key + value for key, value in unique.items()])
+                         [key + value for key, value in unique.items()
+                          if (key[2], key[3], key[4]) in scopes])
         conn.executemany('INSERT OR REPLACE INTO query_observations VALUES (?,?,?,?,?,?)',
                          [(str(run_date), FILTER_VERSION, str(day), o, d, status)
                           for (o, d, day), status in diagnostics.items()])
@@ -405,16 +446,20 @@ def record_booking_decisions(run_date, rows, pairs, diagnostics):
         out = [r['price'] for r in selected if r['leg_type'] == 'outbound']
         inc = [r['price'] for r in selected if r['leg_type'] == 'inbound']
         price = min(out) + min(inc) if out and inc else None
-        keys = [(a, 'BCN', outbound) for a in ('AMS', 'RTM')] + [('BCN', a, inbound) for a in ('AMS', 'RTM')]
-        complete = all(diagnostics.get(key) in ('ok', 'filtered_empty') for key in keys)
+        complete = trip_coverage_complete(outbound, inbound, diagnostics)
         holiday = bool(holiday_dates(outbound, inbound))
         decision = recommend(run_date, outbound, price, get_decision_history(outbound, inbound),
                              holiday=holiday, coverage_complete=complete)
         decisions[(outbound, inbound)] = decision
         with get_conn() as conn:
-            conn.execute('INSERT OR REPLACE INTO booking_decisions VALUES (?,?,?,?,?,?,?,?)',
-                         (str(run_date), FILTER_VERSION, str(outbound), str(inbound), price,
-                          int(complete), int(holiday), json.dumps(decision, ensure_ascii=False)))
+            conn.execute("""
+                INSERT INTO booking_decisions VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT (run_date, filter_version, outbound, inbound) DO UPDATE SET
+                    price=excluded.price, coverage_complete=excluded.coverage_complete,
+                    holiday=excluded.holiday, decision_json=excluded.decision_json
+                WHERE excluded.coverage_complete=1 OR booking_decisions.coverage_complete=0
+            """, (str(run_date), FILTER_VERSION, str(outbound), str(inbound), price,
+                  int(complete), int(holiday), json.dumps(decision, ensure_ascii=False)))
     return decisions
 
 
@@ -470,6 +515,13 @@ def get_horizon_tracking(saturdays, since=None):
                ORDER BY run_date DESC""",
             (start, str(first), str(last)),
         ).fetchall()
+        verified = conn.execute(
+            """SELECT run_date, outbound, inbound, best_combo, observed_at
+               FROM verified_weekend_prices
+               WHERE run_date >= ? AND outbound >= ? AND outbound <= ?
+               ORDER BY run_date DESC, best_combo ASC, observed_at DESC""",
+            (start, str(first), str(last)),
+        ).fetchall()
     result = {sat: {'weekend': sat, 'checked_at': None, 'best_price': None,
                     'outbound': None, 'inbound': None} for sat in saturdays}
     for run_day, out_str, inc_str, fare in observations:
@@ -487,6 +539,18 @@ def get_horizon_tracking(saturdays, since=None):
         if item['checked_at'] == run_day and fare is not None:
             if item['best_price'] is None or fare < item['best_price']:
                 item.update(best_price=fare, outbound=out, inbound=inc)
+    # Informational only: never substitute this independently timestamped
+    # quote for the latest result, or feed it back into recommendations.
+    for run_day, out_str, inc_str, fare, observed_at in verified:
+        out, inc = date.fromisoformat(out_str), date.fromisoformat(inc_str)
+        sat = weekend_of(out)
+        if (sat not in result or out not in outbound_dates_for_weekend(sat)
+                or inc not in inbound_dates_for_weekend(sat)):
+            continue
+        item = result[sat]
+        if item['best_price'] is None and 'last_verified_price' not in item:
+            item.update(last_verified_price=fare, last_verified_on=run_day,
+                        last_verified_at=observed_at, last_verified_status='not_current')
     return [result[sat] for sat in sorted(result)]
 
 

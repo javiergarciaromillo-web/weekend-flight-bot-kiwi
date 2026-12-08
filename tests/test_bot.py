@@ -37,13 +37,13 @@ class SearchTests(unittest.TestCase):
         self.assertGreaterEqual(save.call_count, 21)  # holiday patterns supplement baseline
         self.assertTrue(search.call_args.kwargs['allow_klm_from_ams'])
 
-    def test_failed_search_is_reused_and_identified(self):
+    def test_unclassified_error_is_reused_and_not_retried(self):
         pairs = [(date(2026, 10, 22), date(2026, 10, 25)), (date(2026, 10, 22), date(2026, 10, 26))]
         with patch.object(scraper, 'sync_playwright', return_value=MagicMock()), patch.object(scraper, '_run_one_leg_search', side_effect=RuntimeError('unavailable')) as call:
             statuses = {}
             rows = scraper.search_google_flights(pairs, diagnostics=statuses)
         self.assertEqual(rows, [])
-        self.assertEqual(call.call_count, 18)
+        self.assertEqual(call.call_count, 6)  # One per shared leg; an unclassified error is not retried.
         self.assertEqual(set(statuses.values()), {'failed'})
 
     def test_retry_recovers_every_pair_and_does_not_repeat_empty_results(self):
@@ -55,7 +55,7 @@ class SearchTests(unittest.TestCase):
             attempts[key] = attempts.get(key, 0) + 1
             if origin == 'BCN' and destination == 'AMS':
                 if attempts[key] == 1:
-                    raise RuntimeError('Google temporary error')
+                    raise scraper.LegSearchError('provider_http_error', retryable=True)
                 return [dict(origin=origin, destination=destination, leg_date=day,
                              outbound=outbound, inbound=inbound, price=100, leg_type='inbound',
                              outbound_departure='5:00 PM', outbound_arrival='7:00 PM')]

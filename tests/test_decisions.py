@@ -50,7 +50,7 @@ class DecisionTests(unittest.TestCase):
 
 
 class DetailedStoreTests(unittest.TestCase):
-    def test_observations_deduplicate_and_reruns_replace_scope(self):
+    def test_observations_deduplicate_and_only_verified_reruns_replace_scope(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, 'DB_PATH', Path(folder)/'prices.db'):
             store.init_db()
             store.init_db()  # additive migration is idempotent
@@ -64,8 +64,11 @@ class DetailedStoreTests(unittest.TestCase):
                 self.assertEqual(conn.execute('SELECT departure FROM flight_observations').fetchone()[0], '17:00')
             store.save_flight_observations('2026-10-19', [], {key:'failed'})
             with store.get_conn() as conn:
-                self.assertEqual(conn.execute('SELECT count(*) FROM flight_observations').fetchone()[0], 0)
+                self.assertEqual(conn.execute('SELECT count(*) FROM flight_observations').fetchone()[0], 1)
                 self.assertEqual(conn.execute('SELECT status FROM query_observations').fetchone()[0], 'failed')
+            store.save_flight_observations('2026-10-19', [], {key:'filtered_empty'})
+            with store.get_conn() as conn:
+                self.assertEqual(conn.execute('SELECT count(*) FROM flight_observations').fetchone()[0], 0)
 
     def test_decision_roundtrip_and_report(self):
         from src.report import build_html_report

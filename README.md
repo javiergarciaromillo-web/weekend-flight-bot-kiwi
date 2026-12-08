@@ -199,3 +199,31 @@ por fechas están en KAIROS. Se mantienen las búsquedas, decisiones y envío di
 Los descuentos Prime privados no se estiman ni se aplican a las tarifas públicas.
 Los anuncios caducan automáticamente al finalizar su ventana; nuevos anuncios
 necesitan fuente y revisión explícita, no se inventan para años posteriores.
+
+### Promotion opportunities (private Site bridge)
+
+Dated campaign terms remain in `config/promotions.json`. They neither accelerate
+fare searches nor trigger an alert. An opportunity needs complete, current route
+coverage, a booking feed that explicitly covers the trip, and a material
+round-trip price reduction (at least €20 and 15%) against at least three days of
+verified, identical flight/fare/ancillary baskets within the last 30 days.
+At most three actionable opportunities are grouped; alternatives for the same
+weekend are combined. A weekend already published can reappear only after a
+further material price reduction.
+
+The optional bridge input `confirmed_bookings_meta` is paired with the top-level
+`confirmed_bookings` response from the private producer. It requires
+`complete: true`, a recent timezone-aware `generated_at`, and inclusive ISO
+dates `coverage_from` / `coverage_until`. Nothing infers `unbooked` from
+missing, stale, partial, or unversioned data.
+
+The optional live flight input `all_in_quote` contains verified `currency: EUR`,
+`total` (including required fees), `fare_id`, `included_extras`, `flight_number`,
+`url`, and timezone-aware `observed_at`. The Google Flights base-fare parser
+does not supply these data and is not promoted as an all-in quote.
+
+The bridge publishes additive private Site metadata `promotion_opportunities`
+and `promotion_notifications`. The latter contains stable IDs and only newly
+publishable entries. No separate email or push notification is sent by this
+code. A renderer/notification consumer and the two verified inputs must exist
+before promising live alerts.

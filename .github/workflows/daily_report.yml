@@ -44,6 +44,9 @@ jobs:
     needs: daily-guard
     if: needs.daily-guard.outputs.run == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
 
     steps:
       - name: Checkout
@@ -79,21 +82,53 @@ jobs:
           PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
         run: python -m src.puente pull
 
-      - name: Run bot
+      - name: Collect fares and prepare report
+        id: collect
         env:
           PYTHONUNBUFFERED: "1"
+        run: |
+          export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          python -m src.main
+
+      - name: Publish current report to Puente
+        id: publish
+        env:
+          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
+        run: python -m src.report_delivery publish
+
+      # Re-run failed jobs may reuse a successful daily-guard result.
+      # Recheck SMTP history on the new attempt, even after a failed web push.
+      - name: Guard report email on workflow retries
+        id: delivery_guard
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_REPORT: "false"
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" = "1" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/kairos_daily_guard.py
+          fi
+
+      # Keep the legacy name: the daily guard recognizes this step for both
+      # the original combined workflow and this dedicated SMTP phase.
+      - name: Run bot
+        id: send_report
+        if: ${{ !cancelled() && steps.delivery_guard.outputs.run == 'true' }}
+        env:
           GMAIL_SMTP_USER: ${{ secrets.GMAIL_SMTP_USER }}
           GMAIL_SMTP_APP_PASSWORD: ${{ secrets.GMAIL_SMTP_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
         run: |
-          python -m src.main
+          export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          python -m src.report_delivery send
 
-      - name: Sync Puente after email (optional)
-        if: success()
-        continue-on-error: true
-        env:
-          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
-        run: python -m src.puente push
+      - name: Remove private email staging
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
 
       - name: Upload report and observations
         if: always()
