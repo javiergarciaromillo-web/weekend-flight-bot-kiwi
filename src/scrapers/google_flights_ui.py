@@ -204,7 +204,7 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str,
                            evidence: dict | None = None) -> list[dict]:
     lines = _prepare_lines(page_text)
     rows: list[dict] = []
-    matching = incomplete = unknown_route = other_route = 0
+    matching = incomplete = excluded_incomplete = unknown_route = other_route = 0
 
     i = 0
     while i < len(lines):
@@ -269,6 +269,10 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str,
                 continue
 
             if route_found and price_value is None:
+                # Explicitly unavailable is terminal for this card; don't borrow
+                # a date-grid, footer or nearby UI price shown after the label.
+                if lines[k].casefold() == "price unavailable":
+                    break
                 maybe_price = _extract_price_from_line(lines[k])
                 if maybe_price is not None:
                     price_value = maybe_price
@@ -278,6 +282,12 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str,
             matching += 1
             if stops_value is None or price_value is None:
                 incomplete += 1
+                # A confirmed connection cannot become an eligible nonstop just
+                # because the provider omitted its price. Unknown stops still
+                # block coverage, as does a missing price on any nonstop.
+                stop_match = re.fullmatch(r"(\d+) stops?", (stops_value or "").casefold())
+                if price_value is None and stop_match and int(stop_match[1]) > 0:
+                    excluded_incomplete += 1
         elif route_line_seen:
             other_route += 1
         else:
@@ -316,6 +326,7 @@ def _extract_flight_blocks(page_text: str, origin: str, destination: str,
 
     if evidence is not None:
         evidence.update(card_count=matching, incomplete_cards=incomplete,
+                        excluded_incomplete_cards=excluded_incomplete,
                         unknown_route_cards=unknown_route, other_route_cards=other_route)
     return deduped
 
@@ -442,7 +453,10 @@ def _read_evidence(page, text, origin, destination, leg_date):
         raise LegSearchError("booking_not_open", "not_yet_available")
     evidence = {}
     rows = _extract_flight_blocks(text, origin=origin, destination=destination, evidence=evidence)
-    explicit_empty = (not (evidence["card_count"] or evidence["other_route_cards"] or
+    provider_error = bool(lines & {"oops, something went wrong", "oops, something went wrong.",
+                                   "algo salió mal", "algo salió mal."})
+    evidence["provider_results_error"] = provider_error
+    explicit_empty = (not provider_error and not (evidence["card_count"] or evidence["other_route_cards"] or
                            evidence["unknown_route_cards"]) and
                       bool(lines & {"no flights found", "no flights found.",
                                     "no flights match your search", "no flights match your search."}))
@@ -493,9 +507,10 @@ def _run_one_leg_search(
         page_text = _collect_page_text(page)
         parsed_rows, evidence, explicit_empty, loading = _read_evidence(
             page, page_text, origin, destination, leg_date)
-        ready = (evidence["card_count"] > 0 and not evidence["incomplete_cards"]
-                 and not evidence["unknown_route_cards"]
-                 and not evidence["other_route_cards"] and not loading) or explicit_empty
+        unresolved = evidence["incomplete_cards"] - evidence["excluded_incomplete_cards"]
+        ready = not loading and not evidence["provider_results_error"] and (explicit_empty or (
+            evidence["card_count"] > 0 and not unresolved and not evidence["unknown_route_cards"]
+            and not evidence["other_route_cards"]))
         signature = (tuple((r["airline"], r["departure_time"], r["arrival_time"], r["stops"], r["price"])
                            for r in parsed_rows), tuple(evidence.values()), explicit_empty)
         consistent_samples = ((consistent_samples + 1) if signature == previous else 1) if ready else 0
@@ -540,12 +555,16 @@ def _run_one_leg_search(
         if coverage is not None:
             coverage["result_reason"] = "provider_empty"
         return []
+    if not stable and evidence["provider_results_error"]:
+        raise LegSearchError("provider_results_error", retryable=True)
     if not stable and (evidence["card_count"] or evidence["unknown_route_cards"]):
         raise LegSearchError("incomplete_or_unstable_cards", "partial", retryable=True)
     if not stable and evidence["other_route_cards"]:
         raise LegSearchError("route_or_date_mismatch")
-    if not stable or not parsed_rows:
+    if not stable:
         raise LegSearchError("no_parsed_flights", retryable=True)
+    if not filtered_rows and coverage is not None:
+        coverage["result_reason"] = "no_compatible_flights"
 
     results: list[dict] = []
 
