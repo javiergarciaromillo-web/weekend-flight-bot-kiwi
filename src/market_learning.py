@@ -9,6 +9,8 @@ No external fuel figures are fabricated or imputed.
 from collections import defaultdict
 from datetime import date
 from statistics import median
+from math import isfinite
+from src.holidays import holiday_signature, known_calendar
 
 from src.decisions import FILTER_VERSION
 from src.family import weekend_of
@@ -46,7 +48,9 @@ def _valid_records(records, as_of):
             outbound = _date(row['outbound'])
             inbound = _date(row['inbound'])
             price = float(row['price'])
-            if (not row.get('coverage_complete')
+            calendar_events = holiday_signature(outbound, inbound)
+            if (calendar_events is None or not isfinite(price)
+                    or not row.get('coverage_complete')
                     or row.get('filter_version') != FILTER_VERSION
                     or quote_day >= cutoff or quote_day >= outbound
                     or outbound >= inbound or price <= 0
@@ -55,6 +59,7 @@ def _valid_records(records, as_of):
             yield dict(quoted=quote_day, out=outbound, back=inbound,
                        weekend=weekend_of(outbound), price=price,
                        holiday=bool(row.get('holiday', False)),
+                       events=calendar_events,
                        bucket=lead_bucket((outbound-quote_day).days))
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
@@ -71,7 +76,9 @@ def comparable_price(outbound, inbound, price, holiday, records, as_of):
     out = _date(outbound)
     back = _date(inbound)
     bucket = lead_bucket((out - _date(as_of)).days)
-    if price is None or bucket is None or price <= 0:
+    events = holiday_signature(out, back)
+    if (events is None or bool(events) != bool(holiday) or
+            price is None or not isfinite(price) or bucket is None or price <= 0):
         return None
     choices = []
     for record in _valid_records(records, as_of):
@@ -79,15 +86,16 @@ def comparable_price(outbound, inbound, price, holiday, records, as_of):
                 or record['out'].weekday() != out.weekday()
                 or record['back'].weekday() != back.weekday()
                 or record['holiday'] != bool(holiday)
+                or record['events'] != events
                 or record['weekend'] == weekend_of(out)
                 or (record['back']-record['out']).days != (back-out).days):
             continue
         choices.append(record)
 
-    for seasonal in (True, False):
+    for seasonal in ((True,) if events else (True, False)):
         grouped = defaultdict(list)
         for record in choices:
-            if seasonal and _month_gap(record['out'].month, out.month) > 1:
+            if seasonal and not events and _month_gap(record['out'].month, out.month) > 1:
                 continue
             grouped[record['weekend']].append(record['price'])
         if len(grouped) < MIN_CONTEXT_WEEKENDS:
@@ -102,15 +110,35 @@ def comparable_price(outbound, inbound, price, holiday, records, as_of):
             'independent_weekends': len(peers),
             'lead_days': bucket,
             'seasonally_matched': seasonal,
-            'context': ('fechas de meses cercanos' if seasonal else
+            'context': ('mismo festivo NCIA' if events else
+                        'fechas de meses cercanos' if seasonal else
                         'todos los meses; estacionalidad no calibrada'),
             'favourable': price <= sorted(peers)[max(0, (len(peers)-1)//4)],
         }
     return None
 
 
+def _matches_window_context(item, month, pattern, holiday, target_stay):
+    if target_stay is not None:
+        out, back = map(_date, target_stay)
+        events = holiday_signature(out, back)
+        if (events is None or item['events'] != events
+                or item['holiday'] != bool(events)
+                or item['back'] - item['out'] != back - out):
+            return False
+        if events:
+            month = None  # The same movable NCIA event can cross a month boundary.
+    return not (
+        (month is not None and _month_gap(item['out'].month, month) > 1)
+        or (pattern is not None and
+            (item['out'].weekday(), item['back'].weekday()) != tuple(pattern))
+        or (holiday is not None and item['holiday'] != bool(holiday))
+    )
+
+
 def booking_window_evidence(records, as_of, min_weekends=MIN_MATURE_WEEKENDS,
-                            travel_month=None, weekday_pattern=None, holiday=None):
+                            travel_month=None, weekday_pattern=None, holiday=None,
+                            target_stay=None):
     """Learn only from *already departed* trips with 3+ observed lead bins.
 
     Paired comparisons prevent apparent optima caused by different target
@@ -122,16 +150,8 @@ def booking_window_evidence(records, as_of, min_weekends=MIN_MATURE_WEEKENDS,
     for item in _valid_records(records, as_of):
         if item['out'] >= as_of:
             continue
-        # A booking window can differ across winter/summer, weekday patterns
-        # and NCIA holiday trips. Never pool them silently if the caller has
-        # requested a specific context, even when this means 'insufficient'.
-        if travel_month is not None and _month_gap(
-                item['out'].month, travel_month) > 1:
-            continue
-        if weekday_pattern is not None and (
-                item['out'].weekday(), item['back'].weekday()) != tuple(weekday_pattern):
-            continue
-        if holiday is not None and item['holiday'] != bool(holiday):
+        if not _matches_window_context(item, travel_month, weekday_pattern,
+                                       holiday, target_stay):
             continue
         key = (item['out'], item['back'])
         routes[key][item['bucket']].append(item['price'])
@@ -181,18 +201,15 @@ def matched_window_summary(routes, min_weekends=MIN_MATURE_WEEKENDS):
 
 
 def provisional_window_evidence(records, as_of, travel_month=None,
-                                weekday_pattern=None, holiday=None):
+                                weekday_pattern=None, holiday=None, target_stay=None):
     """Early paired observations of future journeys; never call them an optimum."""
     today = _date(as_of)
     routes = defaultdict(lambda: defaultdict(list))
     for item in _valid_records(records, today):
         if item['out'] <= today:
             continue
-        if travel_month is not None and _month_gap(item['out'].month, travel_month) > 1:
-            continue
-        if weekday_pattern is not None and (item['out'].weekday(), item['back'].weekday()) != tuple(weekday_pattern):
-            continue
-        if holiday is not None and item['holiday'] != bool(holiday):
+        if not _matches_window_context(item, travel_month, weekday_pattern,
+                                       holiday, target_stay):
             continue
         routes[(item['out'], item['back'])][item['bucket']].append(item['price'])
     evidence = matched_window_summary(routes)
@@ -243,7 +260,8 @@ def airline_window_evidence(records, as_of):
             quoted, flight = _date(row['run_date']), _date(row['leg_date'])
             price = float(row['price'])
             band = lead_bucket((flight-quoted).days)
-            if (not band or not quoted < flight < cutoff or not isfinite(price)
+            if (not known_calendar(flight, flight) or not band
+                    or not quoted < flight < cutoff or not isfinite(price)
                     or price <= 0 or row['filter_version'] != FILTER_VERSION
                     or row.get('status') != 'ok' or not row.get('airline')):
                 continue

@@ -3,18 +3,50 @@
 No public-holiday inference: only published NCIA dates are treated as holidays.
 """
 from datetime import date, timedelta
+import json
+from pathlib import Path
+import re
 from src.planner import allowed_pair
 
-HOLIDAYS = {
-    date(2026, 1, 1), date(2026, 1, 2), date(2026, 4, 3), date(2026, 4, 6),
-    date(2026, 4, 27), date(2026, 5, 1), date(2026, 5, 5), date(2026, 5, 14),
-    date(2026, 5, 25), date(2026, 11, 2),
-    *(date(2026, 12, d) for d in [23, 24, 25, 28, 29, 30, 31]),
-    date(2027, 1, 1), date(2027, 3, 26), date(2027, 3, 29), date(2027, 4, 27),
-    date(2027, 5, 3), date(2027, 5, 6), date(2027, 5, 17), date(2027, 8, 16),
-    date(2027, 11, 1),
-    *(date(2027, 12, d) for d in [23, 24, 27, 28, 29, 30, 31]),
-}
+CALENDAR_FILE = Path(__file__).resolve().parents[1] / "config" / "ncia_holidays.json"
+
+
+def load_calendar(path=CALENDAR_FILE):
+    """Load explicitly confirmed office calendars, not national holidays guessed ahead."""
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    events = {}
+    years = set()
+    for year, entry in payload["years"].items():
+        if not re.fullmatch(r"[0-9]{4}", year) or not str(entry["source"]).strip():
+            raise ValueError(f"Unverified NCIA calendar year: {year}")
+        if not entry["dates"]:
+            raise ValueError(f"Empty NCIA calendar: {year}")
+        years.add(int(year))
+        for raw, event in entry["dates"].items():
+            day = date.fromisoformat(raw)
+            if day.isoformat() != raw or day.year != int(year) or not re.fullmatch(
+                r"[a-z][a-z0-9_]*", event
+            ):
+                raise ValueError(f"Invalid NCIA holiday entry: {raw}")
+            events[day] = event
+    return events, frozenset(years)
+
+
+HOLIDAY_EVENTS, CONFIRMED_HOLIDAY_YEARS = load_calendar()
+HOLIDAYS = set(HOLIDAY_EVENTS)
+
+
+def known_calendar(outbound, inbound):
+    return all(year in CONFIRMED_HOLIDAY_YEARS
+               for year in range(outbound.year, inbound.year + 1))
+
+
+def holiday_signature(outbound, inbound):
+    """Stable named events; None means the office calendar is not confirmed."""
+    if not known_calendar(outbound, inbound):
+        return None
+    return tuple(sorted({event for day, event in HOLIDAY_EVENTS.items()
+                         if outbound <= day <= inbound}))
 
 
 def is_free_day(day):

@@ -1,0 +1,47 @@
+{
+  "years": {
+    "2026": {
+      "source": "NCIA The Hague official calendar (existing verified transcription)",
+      "dates": {
+        "2026-01-01": "new_year",
+        "2026-01-02": "new_year",
+        "2026-04-03": "easter",
+        "2026-04-06": "easter",
+        "2026-04-27": "kings_day",
+        "2026-05-01": "labour_day",
+        "2026-05-05": "liberation_day",
+        "2026-05-14": "ascension",
+        "2026-05-25": "pentecost",
+        "2026-11-02": "all_saints",
+        "2026-12-23": "year_end",
+        "2026-12-24": "year_end",
+        "2026-12-25": "year_end",
+        "2026-12-28": "year_end",
+        "2026-12-29": "year_end",
+        "2026-12-30": "year_end",
+        "2026-12-31": "year_end"
+      }
+    },
+    "2027": {
+      "source": "NCIA The Hague official calendar (existing verified transcription)",
+      "dates": {
+        "2027-01-01": "new_year",
+        "2027-03-26": "easter",
+        "2027-03-29": "easter",
+        "2027-04-27": "kings_day",
+        "2027-05-03": "local_2027_05_03",
+        "2027-05-06": "ascension",
+        "2027-05-17": "pentecost",
+        "2027-08-16": "local_2027_08_16",
+        "2027-11-01": "all_saints",
+        "2027-12-23": "year_end",
+        "2027-12-24": "year_end",
+        "2027-12-27": "year_end",
+        "2027-12-28": "year_end",
+        "2027-12-29": "year_end",
+        "2027-12-30": "year_end",
+        "2027-12-31": "year_end"
+      }
+    }
+  }
+}

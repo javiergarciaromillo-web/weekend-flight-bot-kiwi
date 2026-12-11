@@ -18,6 +18,8 @@ from src.learning import save_sampled_weekends
 from src.puente import local_feedback, apply_feedback, feedback_html
 from src.booking_feedback import render_purchase_review
 from src.market_learning import render_airline_windows
+from src.coverage_followup import plan_independent_checks
+from src.holidays import CONFIRMED_HOLIDAY_YEARS
 from src.store import get_leg_learning_history
 
 
@@ -46,6 +48,8 @@ def main() -> None:
     diagnostics = {}
     query_coverage = {}
     rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
+
+    followup = plan_independent_checks(run_date, pairs, diagnostics, family_plan)
 
     # Save and report only the final observations after all recovery attempts.
     for outbound, inbound in pairs:
@@ -86,6 +90,11 @@ def main() -> None:
                              horizon_tracking=radar, daily_saturdays=daily_saturdays,
                              market_history=market_history, query_coverage=query_coverage)
 
+    if followup:
+        note = (f"<p>Quedan {len(followup)} trayectos prioritarios pendientes de contraste "
+                "independiente; la cola no implica verificación ni ausencia de vuelos.</p>")
+        html = html.replace("</body>", note + "</body>") if "</body>" in html else html + note
+
     airline = render_airline_windows(get_leg_learning_history(run_date), run_date)
     html = html.replace('</body>', airline + '</body>') if '</body>' in html else html + airline
 
@@ -103,6 +112,8 @@ def main() -> None:
         'pairs': pairs,
         'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},
         'monitoring_days': HORIZON_DAYS,
+        'confirmed_holiday_years': sorted(CONFIRMED_HOLIDAY_YEARS),
+        'independent_check_queue': followup,
         'active_promotions': [],  # Legacy sampling banner field; official terms live in the catalogue.
         'daily_weekends': daily_saturdays,
         'sampled_weekends_today': sampled_saturdays,
