@@ -110,7 +110,7 @@ def build_bundle(report,db_path=Path('data/prices.db'), *, track_promotions=Fals
         fare=sum(min(r['price'] for r in legs[k]) for k in legs) if all(legs.values()) else None
         trip=dict(outbound=out,inbound=inc,out=legs['outbound'],inc=legs['inbound'])
         days,notes=trip_work_dates(trip);holiday=bool(holiday_dates(out,inc))
-        trips.append(dict(id=a+'|'+b,outbound=a,inbound=b,fare=fare,total=None,extras_status='unknown',legs=legs,decision=decisions.get((a,b)),market=comparable_price(out,inc,fare,holiday,past,as_of),booking_window=booking_window_evidence(past,as_of,travel_month=out.month,weekday_pattern=(out.weekday(),inc.weekday()),holiday=holiday),tt=assess_remote_plan(days),workdates=[str(d) for d in days],tt_notes=notes,annual=projected_annual_tt(days,[weekend_of(out)],outlook),weekend=str(weekend_of(out)),holiday=holiday))
+        trips.append(dict(id=a+'|'+b,outbound=a,inbound=b,fare=fare,total=None,extras_status='unknown',legs=legs,decision=decisions.get((a,b)),market=comparable_price(out,inc,fare,holiday,past,as_of),booking_window=booking_window_evidence(past,as_of,target_stay=(out,inc),travel_month=out.month,weekday_pattern=(out.weekday(),inc.weekday()),holiday=holiday),tt=assess_remote_plan(days),workdates=[str(d) for d in days],tt_notes=notes,annual=projected_annual_tt(days,[weekend_of(out)],outlook),weekend=str(weekend_of(out)),holiday=holiday))
     feedback = local_feedback()
     query_statuses = {}
     for query in report.get('queries', []):

@@ -25,7 +25,7 @@ class MarketEvidenceTests(unittest.TestCase):
         self.as_of = date(2027, 3, 10)
         self.out = date(2027, 6, 4)  # Friday
         self.back = date(2027, 6, 7)  # Monday
-        self.other_fridays = [date(2027, 4, 9) + timedelta(days=7*i)
+        self.other_fridays = [date(2027, 1, 8) + timedelta(days=7*i)
                               for i in range(8)]
         self.peers = [quote(d-timedelta(days=90), d, 160+i*4)
                       for i, d in enumerate(self.other_fridays)]

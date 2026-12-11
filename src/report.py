@@ -5,7 +5,7 @@ from html import escape
 
 from src.family import build_coverage, join_opportunities, render_coverage, weekend_of
 from src.store import get_weekend_history, get_latest_learning_opportunities
-from src.holidays import holiday_dates, workdays_affected, HOLIDAYS
+from src.holidays import holiday_dates, workdays_affected, HOLIDAYS, CONFIRMED_HOLIDAY_YEARS
 from src.budget import (REMOTE_WORK_DAYS, ANNUAL_LEAVE_DAYS, MAX_CONSECUTIVE_REMOTE_DAYS,
                         estimate_allocation, trip_work_dates, assess_remote_plan,
                         annual_tt_outlook)
@@ -233,6 +233,7 @@ def _market_learning_panel(run_date, coverage, market_history):
     filter_args = {}
     if focus:
         filter_args = dict(
+            target_stay=(focus['outbound'], focus['inbound']),
             travel_month=focus['outbound'].month,
             weekday_pattern=(focus['outbound'].weekday(), focus['inbound'].weekday()),
             holiday=bool(holiday_dates(focus['outbound'], focus['inbound'])))
@@ -606,9 +607,10 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
              'Los repartos por viaje son alternativas, no consumen saldo. '
              'El saldo disponible de 2026 no está verificado. '
              'Laborables: desde el día siguiente a la ida hasta la vuelta, inclusive; se supone trabajo antes de la ida.<br>')
-    official_2027 = sorted(d for d in HOLIDAYS if d.year == 2027)
-    html += ('<b>Calendario NCIA 2027 configurado (' + str(len(official_2027)) + ' días):</b> '
-             + '; '.join(_fmt_day(d) for d in official_2027) + '.<br>')
+    html += ('<b>Calendarios NCIA confirmados:</b> '
+             + ', '.join(map(str, sorted(CONFIRMED_HOLIDAY_YEARS)))
+             + '. Los años no listados no se usan para calibrar festivos ni '
+               'se consideran semanas normales confirmadas.<br>')
     if used_holidays:
         html += '<b>Festivos presentes en las estancias analizadas:</b> ' + '; '.join(_fmt_day(d) for d in used_holidays) + '.<br>'
     return html + '</div></div></body></html>'

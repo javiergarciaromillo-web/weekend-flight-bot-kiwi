@@ -46,7 +46,7 @@ def monitoring_plan(run_date: date, planning_start: date, family_plan=None):
     daily = set(visible[:DAILY_WEEKS])
     due = set()
     today_bucket = run_date.toordinal() % 7
-    priority_holidays = {holiday_weekend(day) for day in HOLIDAYS if day.year == 2027}
+    priority_holidays = {holiday_weekend(day) for day in HOLIDAYS}
     for sat in visible:
         days_ahead = (sat - run_date).days
         if sat in daily or days_ahead <= DAILY_WEEKS * 7:
