@@ -25,13 +25,15 @@ jobs:
       actions: read
       contents: read
     outputs:
-      run: ${{ steps.guard.outputs.run }}
+      smtp: ${{ steps.guard.outputs.run }}
+      web: ${{ steps.web_guard.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Check whether today's report was already sent
         id: guard
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE_REPORT: ${{ inputs.force || false }}
@@ -40,9 +42,24 @@ jobs:
         shell: bash
         run: python3 .github/scripts/kairos_daily_guard.py
 
+      - name: Check whether today's report was already published
+        id: web_guard
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KAIROS_GUARD_PHASE: web
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: python3 .github/scripts/kairos_daily_guard.py
+
+      # Surface ambiguous history without blocking the other, known-safe phase.
+      - name: Surface indeterminate delivery history
+        if: ${{ !cancelled() && (steps.guard.outcome == 'failure' || steps.web_guard.outcome == 'failure') }}
+        run: exit 1
+
   run-bot:
     needs: daily-guard
-    if: needs.daily-guard.outputs.run == 'true'
+    if: ${{ !cancelled() && (needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -90,11 +107,28 @@ jobs:
           export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           python -m src.main
 
+      - name: Guard web publication on workflow retries
+        id: publication_guard
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KAIROS_GUARD_PHASE: web
+          FIRST_ATTEMPT_WEB: ${{ needs.daily-guard.outputs.web }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" = "1" ]; then
+            echo "run=$FIRST_ATTEMPT_WEB" >> "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/kairos_daily_guard.py
+          fi
+
       - name: Publish current report to Puente
         id: publish
+        if: ${{ !cancelled() && steps.publication_guard.outputs.run == 'true' }}
         env:
           PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
-        run: python -m src.report_delivery publish
+        run: python -m src.report_delivery publish --require-publication
 
       # Re-run failed jobs may reuse a successful daily-guard result.
       # Recheck SMTP history on the new attempt, even after a failed web push.
@@ -104,11 +138,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE_REPORT: "false"
+          FIRST_ATTEMPT_SMTP: ${{ needs.daily-guard.outputs.smtp }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
         run: |
           if [ "$GITHUB_RUN_ATTEMPT" = "1" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "run=$FIRST_ATTEMPT_SMTP" >> "$GITHUB_OUTPUT"
           else
             python3 .github/scripts/kairos_daily_guard.py
           fi
