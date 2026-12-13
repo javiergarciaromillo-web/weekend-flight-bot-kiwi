@@ -48,7 +48,9 @@ class BridgeTests(unittest.TestCase):
   self.assertEqual(request.call_args.args[1]['trip_count'],45)
  def test_workflow_keeps_mail_and_backups(self):
   import yaml
-  steps=yaml.safe_load(Path('.github/workflows/daily_report.yml').read_text())['jobs']['run-bot']['steps'];names=[s['name'] for s in steps]
+  jobs=yaml.safe_load(Path('.github/workflows/daily_report.yml').read_text())['jobs']
+  workflow=jobs['run-bot']
+  steps=workflow['steps'];names=[s['name'] for s in steps]
   collect=steps[names.index('Collect fares and prepare report')]
   publish=steps[names.index('Publish current report to Puente')]
   email=steps[names.index('Run bot')]
@@ -64,7 +66,11 @@ class BridgeTests(unittest.TestCase):
   self.assertEqual(guard['env']['FORCE_REPORT'],'false')
   self.assertNotIn('GMAIL_SMTP_USER',collect.get('env',{}))
   self.assertIn('python -m src.main',collect['run'])
-  self.assertEqual(publish['run'],'python -m src.report_delivery publish')
+  self.assertEqual(publish['run'],'python -m src.report_delivery publish --require-publication')
+  self.assertIn("steps.publication_guard.outputs.run == 'true'",publish['if'])
+  self.assertIn("needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true'",workflow['if'])
+  self.assertEqual(set(jobs['daily-guard']['outputs']),{'web','smtp'})
+  self.assertIn('FIRST_ATTEMPT_SMTP',guard['run'])
   self.assertIn('python -m src.report_delivery send',email['run'])
   for n in ['Save historical DB cache','Upload DB','Upload report and observations']:
    self.assertIn('always()',steps[names.index(n)]['if'])
