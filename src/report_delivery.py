@@ -83,10 +83,13 @@ def deliver_current(report: dict, private_path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("publish", "send"))
+    parser.add_argument("--require-publication", action="store_true")
     args = parser.parse_args()
     report = load_current_report(REPORT_PATH, today_in_amsterdam())
     if args.phase == "publish":
-        publish_current(report)
+        published = publish_current(report)
+        if args.require_publication and not published:
+            raise SystemExit("Required web publication did not take place")
     else:
         deliver_current(report, Path(os.environ["KAIROS_PRIVATE_EMAIL_PATH"]))
 

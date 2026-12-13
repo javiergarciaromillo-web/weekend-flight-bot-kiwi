@@ -112,3 +112,43 @@ class DailyGuardTest(unittest.TestCase):
 
     def test_midnight_approximation_fails_closed(self):
         self.assertEqual(verdict([own, run()], {(1,1):job('success', '2026-12-04T22:59:59Z')}), 'retry')
+
+
+class IndependentDeliveryGuards(unittest.TestCase):
+    def assert_phases(self, web, smtp, expected, *, active=False, attempt=1):
+        previous = run(2 if attempt == 2 else 1, status='in_progress' if active else 'completed')
+        current = run(2, attempt, 'in_progress')
+        rows = [current] if attempt == 2 else [previous, current]
+        steps = [
+            dict(name=label, conclusion=result,
+                 started_at='2026-12-05T14:00:00Z' if result != 'skipped' else None)
+            for label, result in [('Publish current report to Puente', web), ('Run bot', smtp)]
+            if result != 'missing'
+        ]
+        jobs = [dict(name='run-bot', status=previous['status'],
+                     completed_at=None if active else '2026-12-05T14:08:00Z', steps=steps)]
+        observed = tuple(guard.inspect(rows, lambda *_: jobs, 2, attempt, today, phase)
+                         for phase in ('web', 'smtp'))
+        self.assertEqual(observed, expected)
+
+    def test_sent_mail_does_not_prevent_publication(self):
+        self.assert_phases('failure', 'success', ('run', 'skip'))
+        self.assert_phases('skipped', 'success', ('run', 'skip'))
+
+    def test_already_published_does_not_prevent_first_email(self):
+        self.assert_phases('success', 'skipped', ('skip', 'run'))
+
+    def test_ambiguous_smtp_does_not_prevent_web_recovery(self):
+        self.assert_phases('failure', 'failure', ('run', 'retry'))
+
+    def test_ambiguous_web_does_not_replace_a_published_snapshot(self):
+        self.assert_phases(None, 'skipped', ('retry', 'run'), active=True)
+
+    def test_successful_phases_stay_skipped_on_workflow_retry(self):
+        self.assert_phases('success', 'success', ('skip', 'skip'), attempt=2)
+
+    def test_retried_web_only_does_not_send_duplicate_mail(self):
+        self.assert_phases('failure', 'success', ('run', 'skip'), attempt=2)
+
+    def test_terminal_failure_does_not_claim_publication(self):
+        self.assert_phases('failure', 'skipped', ('run', 'run'))
