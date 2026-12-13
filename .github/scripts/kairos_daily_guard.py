@@ -1,4 +1,4 @@
-"""KAIROS workflow metadata guard. It does not claim delivery, only a successful bot step."""
+"""KAIROS workflow guard: track SMTP acceptance and web publication separately."""
 import json
 import os
 import subprocess
@@ -16,7 +16,8 @@ def when(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(AMS)
 
 
-def inspect(runs, fetch_jobs, own, current_attempt, today):
+def inspect(runs, fetch_jobs, own, current_attempt, today, phase="smtp"):
+    step_name = {"smtp": "Run bot", "web": "Publish current report to Puente"}[phase]
     verdict = "run"
     found_previous = current_attempt == 1
     for run in runs:
@@ -51,7 +52,7 @@ def inspect(runs, fetch_jobs, own, current_attempt, today):
                 continue
             for job in bot:
                 step = next((s for s in (job.get("steps") or [])
-                             if s["name"] == "Run bot"), None)
+                             if s["name"] == step_name), None)
                 if job.get("conclusion") == "skipped" or (step and step.get("conclusion") == "skipped"):
                     continue
                 if step and step.get("started_at"):
@@ -66,9 +67,11 @@ def inspect(runs, fetch_jobs, own, current_attempt, today):
                         continue
                     if step.get("conclusion") == "success":
                         return "skip"
-                    # A started bot that did not publish success may already
-                    # have sent: SMTP/runner failure is not proof of no send.
-                    verdict = "retry"
+                    # Never risk repeating an uncertain email send. A terminal
+                    # web failure can be retried: publication replaces a dated
+                    # snapshot and is independent of SMTP.
+                    if phase == "smtp" or job.get("status") != "completed":
+                        verdict = "retry"
                 elif job.get("status") != "completed" or (not job.get("completed_at") or when(job["completed_at"]).date() >= today):
                     verdict = "retry"
     if not found_previous or not any(r["id"] == own for r in runs):
@@ -87,7 +90,10 @@ def pages(path, key, *filters):
 
 
 def main():
-    if os.environ.get("FORCE_REPORT") == "true":
+    phase = os.environ.get("KAIROS_GUARD_PHASE", "smtp")
+    if phase not in {"smtp", "web"}:
+        raise ValueError(f"Unknown daily guard phase: {phase}")
+    if phase == "smtp" and os.environ.get("FORCE_REPORT") == "true":
         verdict = "run"
     else:
         repo, branch = os.environ["REPO"], os.environ["BRANCH"]
@@ -104,7 +110,7 @@ def main():
             try:
                 runs = pages(f"{base}/workflows/daily_report.yml/runs", "workflow_runs",
                              "-f", f"branch={branch}", "-f", f"created=>={since}")
-                verdict = inspect(runs, jobs, own, attempt, today)
+                verdict = inspect(runs, jobs, own, attempt, today, phase)
             except (subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
                 print(f"GitHub report status indeterminate: {type(error).__name__}", file=sys.stderr)
                 verdict = "retry"
