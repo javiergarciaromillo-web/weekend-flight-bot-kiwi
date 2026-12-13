@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from src.report_delivery import deliver_current, load_current_report, publish_current, stage_email
+from src.report_delivery import deliver_current, load_current_report, main, publish_current, stage_email
 
 
 class ReportDeliveryTests(unittest.TestCase):
@@ -30,6 +30,14 @@ class ReportDeliveryTests(unittest.TestCase):
 
     def test_valid_current_artifact(self):
         self.assertEqual(load_current_report(self.public, self.today), self.report)
+
+    @patch("src.report_delivery.publish_current", return_value=False)
+    def test_workflow_requires_actual_publication(self, publish):
+        with patch("src.report_delivery.load_current_report", return_value=self.report), \
+             patch("sys.argv", ["report_delivery", "publish", "--require-publication"]):
+            with self.assertRaisesRegex(SystemExit, "did not take place"):
+                main()
+        publish.assert_called_once_with(self.report)
 
     def test_stale_artifact_rejected(self):
         with self.assertRaisesRegex(ValueError, "today"):
