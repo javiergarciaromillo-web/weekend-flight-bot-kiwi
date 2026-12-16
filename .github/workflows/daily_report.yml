@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "7 13 * * *"
       timezone: "Europe/Amsterdam"
-    - cron: "37 6 * * *"
+    - cron: "37 13 * * *"
       timezone: "Europe/Amsterdam"
 
 concurrency:
@@ -148,11 +148,16 @@ jobs:
             python3 .github/scripts/kairos_daily_guard.py
           fi
 
+      - name: Check local email delivery window
+        id: email_window
+        if: ${{ !cancelled() && steps.delivery_guard.outputs.run == 'true' }}
+        run: python -m src.report_delivery window >> "$GITHUB_OUTPUT"
+
       # Keep the legacy name: the daily guard recognizes this step for both
       # the original combined workflow and this dedicated SMTP phase.
       - name: Run bot
         id: send_report
-        if: ${{ !cancelled() && steps.delivery_guard.outputs.run == 'true' }}
+        if: ${{ !cancelled() && steps.delivery_guard.outputs.run == 'true' && steps.email_window.outputs.run == 'true' }}
         env:
           GMAIL_SMTP_USER: ${{ secrets.GMAIL_SMTP_USER }}
           GMAIL_SMTP_APP_PASSWORD: ${{ secrets.GMAIL_SMTP_APP_PASSWORD }}

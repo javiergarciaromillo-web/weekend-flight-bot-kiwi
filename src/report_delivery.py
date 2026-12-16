@@ -14,11 +14,19 @@ from src.emailer import send_email_html
 
 
 REPORT_PATH = Path("data/report/report.json")
+AMSTERDAM = ZoneInfo("Europe/Amsterdam")
 USABLE_QUERY = frozenset({"ok", "filtered_empty"})
 
 
 def today_in_amsterdam() -> date:
-    return datetime.now(ZoneInfo("Europe/Amsterdam")).date()
+    return datetime.now(AMSTERDAM).date()
+
+
+def email_window_open(at: datetime) -> bool:
+    """Allow SMTP attempts from 13:00 up to, but not including, 17:00 local."""
+    if at.utcoffset() is None:
+        raise ValueError("Email window requires a timezone-aware time")
+    return 13 <= at.astimezone(AMSTERDAM).hour < 17
 
 
 def stage_email(path: Path, run_date: date, html: str) -> None:
@@ -82,9 +90,14 @@ def deliver_current(report: dict, private_path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("publish", "send"))
+    parser.add_argument("phase", choices=("publish", "send", "window"))
     parser.add_argument("--require-publication", action="store_true")
     args = parser.parse_args()
+    if args.phase == "window":
+        print("run=true" if email_window_open(datetime.now(AMSTERDAM)) else "run=false")
+        return
+    if args.phase == "send" and not email_window_open(datetime.now(AMSTERDAM)):
+        raise SystemExit("SMTP not attempted: outside the 13:00–17:00 Amsterdam window")
     report = load_current_report(REPORT_PATH, today_in_amsterdam())
     if args.phase == "publish":
         published = publish_current(report)
