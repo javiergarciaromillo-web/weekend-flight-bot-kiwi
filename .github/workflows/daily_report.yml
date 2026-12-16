@@ -157,7 +157,7 @@ jobs:
       # the original combined workflow and this dedicated SMTP phase.
       - name: Run bot
         id: send_report
-        if: ${{ !cancelled() && steps.email_window.outputs.run == 'true' }}
+        if: ${{ !cancelled() && steps.delivery_guard.outputs.run == 'true' && steps.email_window.outputs.run == 'true' }}
         env:
           GMAIL_SMTP_USER: ${{ secrets.GMAIL_SMTP_USER }}
           GMAIL_SMTP_APP_PASSWORD: ${{ secrets.GMAIL_SMTP_APP_PASSWORD }}
