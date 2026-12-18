@@ -55,7 +55,7 @@ class TestSearchEvidence(TestCase):
         self.assertNotIn("q", query)
         self.assertEqual(query["curr"], ["EUR"])
         self.assertEqual(query["tfs"], [
-            "CBwQAhoeEgoyMDI3LTAxLTE1agcIARIDQU1TcgcIARIDQkNOQAFIAZgBAg"])
+            "CBwQAhoeEgoyMDI3LTAxLTE1agcIARIDQU1TcgcIARIDQkNOQAFIAXABggELCP___________wGYAQI"])
         for origin, destination in [("AMS", "BCN"), ("RTM", "BCN"),
                                     ("BCN", "AMS"), ("BCN", "RTM")]:
             token = parse_qs(urlparse(gf._build_google_flights_url(
