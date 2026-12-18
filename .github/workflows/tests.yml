@@ -29,7 +29,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: playwright install --with-deps chromium
+      - run: playwright install chromium
       - name: Verify live fares without publishing or sending mail
         run: |
           python - <<'PY'
