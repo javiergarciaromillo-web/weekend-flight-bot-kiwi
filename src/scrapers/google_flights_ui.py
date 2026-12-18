@@ -633,11 +633,7 @@ def _run_one_leg_search(
             raise LegSearchError("provider_http_denied", "provider_denied")
         raise LegSearchError("provider_http_error", retryable=code == 408 or 500 <= code <= 599)
 
-    # Google may ignore the legacy q= query and show the generic homepage.
-    if ("find cheap flights worldwide & book your ticket" in page.title().casefold()
-            and "find cheap flights to anywhere" in _collect_page_text(page).casefold()):
-        if _search_via_flights_form(page, origin, destination, leg_date):
-            response = None
+    # Do not navigate away from a structured search during initialization.
     # Only dismiss Google's ordinary consent dialog. Never attempt access
     # after a denial or solve a bot/interstitial challenge.
     if urlparse(page.url).hostname == "consent.google.com":
@@ -648,8 +644,16 @@ def _run_one_leg_search(
     stable = False
     for poll in range(17):
         page_text = _collect_page_text(page)
-        parsed_rows, evidence, explicit_empty, loading = _read_evidence(
-            page, page_text, origin, destination, leg_date)
+        try:
+            parsed_rows, evidence, explicit_empty, loading = _read_evidence(
+                page, page_text, origin, destination, leg_date)
+        except LegSearchError:
+            try:
+                _save_debug(page, safe_label, url, str(response.status if response else "unknown"),
+                            page_text, [], [])
+            except Exception:
+                print("[WARN] Could not save local flight debug capture")
+            raise
         unresolved = evidence["incomplete_cards"] - evidence["excluded_incomplete_cards"]
         ready = not loading and not evidence["provider_results_error"] and not evidence["provider_landing_page"] and (explicit_empty or (
             evidence["card_count"] > 0 and not unresolved and not evidence["unknown_route_cards"]
