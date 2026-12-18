@@ -57,7 +57,8 @@ def _build_google_flights_url(origin: str, destination: str, leg_date: str) -> s
     leg = (_wire_bytes(2, day) + _wire_bytes(13, _airport_field(origin))
            + _wire_bytes(14, _airport_field(destination)))
     message = (_wire_int(1, 28) + _wire_int(2, 2) + _wire_bytes(3, leg)
-               + _wire_int(8, 1) + _wire_int(9, 1) + _wire_int(19, 2))
+               + _wire_int(8, 1) + _wire_int(9, 1) + _wire_int(14, 1)
+               + _wire_bytes(16, _wire_int(1, (1 << 64) - 1)) + _wire_int(19, 2))
     tfs = base64.urlsafe_b64encode(message).decode("ascii").rstrip("=")
     return f"https://www.google.com/travel/flights/search?tfs={tfs}&hl=en&curr=EUR"
 
@@ -645,7 +646,7 @@ def _run_one_leg_search(
     previous = None
     consistent_samples = 0
     stable = False
-    for poll in range(7):
+    for poll in range(17):
         page_text = _collect_page_text(page)
         parsed_rows, evidence, explicit_empty, loading = _read_evidence(
             page, page_text, origin, destination, leg_date)
@@ -660,7 +661,7 @@ def _run_one_leg_search(
             stable = True
             break
         previous = signature if ready else None
-        if poll < 6:
+        if poll < 16:
             if evidence["card_count"]:
                 try:
                     page.mouse.wheel(0, 3000)
@@ -706,6 +707,10 @@ def _run_one_leg_search(
     if not stable and evidence["other_route_cards"]:
         raise LegSearchError("route_or_date_mismatch")
     if not stable:
+        shell = {"skip to main content", "accessibility feedback", "explore", "flights",
+                 "hotels", "vacation rentals", "change appearance", "sign in"}
+        if set(line.casefold() for line in _prepare_lines(page_text)) <= shell:
+            raise LegSearchError("provider_page_not_loaded", retryable=False)
         raise LegSearchError("no_parsed_flights", retryable=True)
     if not filtered_rows and coverage is not None:
         coverage["result_reason"] = "no_compatible_flights"
