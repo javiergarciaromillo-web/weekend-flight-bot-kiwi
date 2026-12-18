@@ -442,6 +442,13 @@ def _read_evidence(page, text, origin, destination, leg_date):
         raise LegSearchError("provider_denied", "provider_denied")
     if hostname == "consent.google.com":
         raise LegSearchError("provider_interstitial", "provider_denied")
+    # Google sometimes returns the generic Flights homepage with HTTP 200 even
+    # when the URL contains a route/date query. This is not an empty itinerary.
+    # Do not retry hundreds of dates or silently publish zero fresh fares.
+    if ("find cheap flights worldwide & book your ticket" in page.title().casefold()
+            and "find cheap flights to anywhere" in text.casefold()
+            and "find the cheapest days to fly" in text.casefold()):
+        raise LegSearchError("provider_search_landing_page", "failed", retryable=False)
     explicit_query = parse_qs(parsed_url.query).get("q", [""])[0]
     explicit = re.search(r"\bfrom\s+([A-Z]{3})\s+to\s+([A-Z]{3})\s+on\s+(\d{4}-\d{2}-\d{2})\b",
                          explicit_query, re.I)
