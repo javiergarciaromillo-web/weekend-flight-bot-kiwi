@@ -48,6 +48,40 @@ class TestSearchEvidence(TestCase):
         with mock.patch.object(gf, "_save_debug"):
             return (gf._run_one_leg_search(page, *ROUTE, OUT, INC, coverage=evidence), evidence)
 
+    def test_structured_one_way_url_has_expected_wire_fields(self):
+        from urllib.parse import parse_qs, urlparse
+        url = gf._build_google_flights_url("AMS", "BCN", "2027-01-15")
+        query = parse_qs(urlparse(url).query)
+        self.assertNotIn("q", query)
+        self.assertEqual(query["curr"], ["EUR"])
+        self.assertEqual(query["tfs"], [
+            "CBwQAhoeEgoyMDI3LTAxLTE1agcIARIDQU1TcgcIARIDQkNOQAFIAZgBAg"])
+        for origin, destination in [("AMS", "BCN"), ("RTM", "BCN"),
+                                    ("BCN", "AMS"), ("BCN", "RTM")]:
+            token = parse_qs(urlparse(gf._build_google_flights_url(
+                origin, destination, OUT.isoformat())).query)["tfs"][0]
+            self.assertTrue(gf._structured_query_matches(token, origin, destination, OUT.isoformat()))
+            self.assertFalse(gf._structured_query_matches(token, destination, origin, OUT.isoformat()))
+            self.assertFalse(gf._structured_query_matches(token, origin, destination, INC.isoformat()))
+        self.assertFalse(gf._structured_query_matches("not-valid!", "AMS", "BCN", OUT.isoformat()))
+
+    def test_landing_page_is_failed_and_not_retried(self):
+        body = "Find cheap flights to anywhere\nFind the cheapest days to fly"
+        page = FakePage([body])
+        with mock.patch.object(page, "title", return_value="Find Cheap Flights Worldwide & Book Your Ticket"):
+            with self.assertRaises(gf.LegSearchError) as caught:
+                self.run_leg(page)
+        self.assertEqual((caught.exception.reason, caught.exception.retryable),
+                         ("provider_search_landing_page", False))
+
+    def test_transient_landing_page_does_not_prevent_valid_results(self):
+        body = "Find cheap flights to anywhere\nFind the cheapest days to fly"
+        page = FakePage([body, CARD])
+        with mock.patch.object(page, "title", return_value="Find Cheap Flights Worldwide & Book Your Ticket"):
+            rows, evidence = self.run_leg(page)
+        self.assertEqual([row["price"] for row in rows], [29])
+        self.assertFalse(evidence["provider_landing_page"])
+
     def test_waits_for_late_second_card(self):
         full = CARD + "\n" + INCOMPLETE_CARD + "\n€49"
         rows, evidence = self.run_leg(FakePage(["", CARD, full]))
