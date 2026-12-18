@@ -57,6 +57,36 @@ def _maybe_handle_google_interstitials(page) -> None:
     )
 
 
+
+def _search_via_flights_form(page, origin: str, destination: str, leg_date: date) -> bool:
+    """Try the normal Google Flights form when the legacy q= URL is ignored.
+
+    Fail closed if controls change or access is denied; never invent prices.
+    """
+    try:
+        page.goto("https://www.google.com/travel/flights?hl=en&curr=EUR",
+                  wait_until="domcontentloaded", timeout=25000)
+        if urlparse(page.url).hostname == "consent.google.com":
+            _maybe_handle_google_interstitials(page)
+        trip = page.get_by_role("combobox", name=re.compile("round.trip|trip type", re.I))
+        trip.first.click(timeout=3000)
+        page.get_by_role("option", name=re.compile("one.way", re.I)).first.click(timeout=3000)
+        for label, code in (("Where from", origin), ("Where to", destination)):
+            field = page.get_by_role("combobox", name=re.compile(label, re.I)).first
+            field.click(timeout=3000)
+            field.fill(code, timeout=3000)
+            page.get_by_role("option", name=re.compile(r"\b" + code + r"\b", re.I)).first.click(timeout=5000)
+        departure = page.get_by_role("textbox", name=re.compile("departure|depart", re.I)).first
+        departure.fill(leg_date.strftime("%b %d, %Y"), timeout=3000)
+        departure.press("Enter", timeout=3000)
+        page.get_by_role("button", name=re.compile("search", re.I)).last.click(timeout=5000)
+        page.wait_for_timeout(2500)
+        return "/travel/flights/search" in page.url
+    except Exception as exc:
+        print(f"[WARN] Google Flights form fallback unavailable: {type(exc).__name__}")
+        return False
+
+
 def _collect_page_text(page) -> str:
     try:
         return page.inner_text("body")
@@ -502,6 +532,11 @@ def _run_one_leg_search(
             raise LegSearchError("provider_http_denied", "provider_denied")
         raise LegSearchError("provider_http_error", retryable=code == 408 or 500 <= code <= 599)
 
+    # Google may ignore the legacy q= query and show the generic homepage.
+    if ("find cheap flights worldwide & book your ticket" in page.title().casefold()
+            and "find cheap flights to anywhere" in _collect_page_text(page).casefold()):
+        if _search_via_flights_form(page, origin, destination, leg_date):
+            response = None
     # Only dismiss Google's ordinary consent dialog. Never attempt access
     # after a denial or solve a bot/interstitial challenge.
     if urlparse(page.url).hostname == "consent.google.com":
