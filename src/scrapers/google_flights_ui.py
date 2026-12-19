@@ -156,33 +156,69 @@ def _maybe_handle_google_interstitials(page) -> None:
 
 
 
-def _search_via_flights_form(page, origin: str, destination: str, leg_date: date) -> bool:
-    """Try the normal Google Flights form when the legacy q= URL is ignored.
+def _search_via_flights_form(page, origin: str, destination: str, leg_date: date):
+    """Submit the public form; fail closed on denial or route/date mismatch."""
+    response = page.goto("https://www.google.com/travel/flights?hl=en&curr=EUR",
+                         wait_until="domcontentloaded", timeout=25000)
+    if response and response.status >= 400:
+        if response.status in {401, 403, 429}:
+            raise LegSearchError("provider_http_denied", "provider_denied")
+        raise LegSearchError("provider_http_error")
+    if urlparse(page.url).hostname == "consent.google.com":
+        _maybe_handle_google_interstitials(page)
 
-    Fail closed if controls change or access is denied; never invent prices.
-    """
+    def check_denial():
+        parsed = urlparse(page.url)
+        text = _collect_page_text(page).casefold()
+        if (parsed.path.startswith("/sorry/") or
+                "our systems have detected unusual traffic" in text or
+                "verify that you're not a robot" in text or
+                "access denied" in text):
+            raise LegSearchError("provider_denied", "provider_denied")
+        if parsed.hostname == "consent.google.com":
+            raise LegSearchError("provider_interstitial", "provider_denied")
+
+    check_denial()
+    phase = "ticket_type"
     try:
-        page.goto("https://www.google.com/travel/flights?hl=en&curr=EUR",
-                  wait_until="domcontentloaded", timeout=25000)
-        if urlparse(page.url).hostname == "consent.google.com":
-            _maybe_handle_google_interstitials(page)
-        trip = page.get_by_role("combobox", name=re.compile("round.trip|trip type", re.I))
-        trip.first.click(timeout=3000)
-        page.get_by_role("option", name=re.compile("one.way", re.I)).first.click(timeout=3000)
+        trip = page.get_by_role("combobox", name=re.compile(r"Change ticket type", re.I))
+        trip.click(timeout=5000)
+        page.get_by_role("option", name=re.compile(r"^One way$", re.I)).click(timeout=5000)
         for label, code in (("Where from", origin), ("Where to", destination)):
-            field = page.get_by_role("combobox", name=re.compile(label, re.I)).first
-            field.click(timeout=3000)
-            field.fill(code, timeout=3000)
-            page.get_by_role("option", name=re.compile(r"\b" + code + r"\b", re.I)).first.click(timeout=5000)
-        departure = page.get_by_role("textbox", name=re.compile("departure|depart", re.I)).first
-        departure.fill(leg_date.strftime("%b %d, %Y"), timeout=3000)
-        departure.press("Enter", timeout=3000)
-        page.get_by_role("button", name=re.compile("search", re.I)).last.click(timeout=5000)
-        page.wait_for_timeout(2500)
-        return "/travel/flights/search" in page.url
+            phase = f"airport_{code}"
+            field = page.get_by_role("combobox", name=re.compile(label, re.I))
+            field.click(timeout=5000)
+            field.fill(code, timeout=5000)
+            page.get_by_role("option", name=re.compile(r"\(" + re.escape(code) + r"\)")).click(timeout=7000)
+        phase = "departure"
+        page.get_by_placeholder("Departure", exact=True).click(timeout=5000)
+        day_label = re.compile(r"^\w+, " + leg_date.strftime("%B") + fr" {leg_date.day}, {leg_date.year}\b")
+        day = page.get_by_role("button", name=day_label)
+        for _ in range(13):
+            if day.count() and day.first.is_visible():
+                day.first.click(timeout=5000)
+                break
+            next_month = page.get_by_role("button", name=re.compile(r"^(?:Next|Next month|Go to the next month)\.?$", re.I))
+            next_month.first.click(timeout=4000)
+        else:
+            raise LegSearchError("provider_form_date_unavailable")
+        done = page.get_by_role("button", name=re.compile(r"^Done\.?$"))
+        if done.count() and done.first.is_visible():
+            done.first.click(timeout=5000)
+        phase = "submit"
+        page.get_by_role("button", name=re.compile(r"^Search(?: for flights)?$", re.I)).click(timeout=5000)
+        page.wait_for_url("**/travel/flights/search?*", timeout=7000)
+        check_denial()
+        query = parse_qs(urlparse(page.url).query).get("tfs", [""])[0]
+        if not _structured_query_matches(query, origin, destination, leg_date.isoformat()):
+            raise LegSearchError("route_or_date_mismatch")
+        return response
+    except LegSearchError:
+        raise
     except Exception as exc:
-        print(f"[WARN] Google Flights form fallback unavailable: {type(exc).__name__}")
-        return False
+        check_denial()
+        print(f"[WARN] Google Flights public search form failed at {phase}: {type(exc).__name__}")
+        raise LegSearchError(f"provider_form_{phase}", retryable=False) from exc
 
 
 def _collect_page_text(page) -> str:
@@ -611,6 +647,7 @@ def _run_one_leg_search(
     weekend_inbound: date,
     allow_klm_from_ams: bool = True,
     coverage: dict | None = None,
+    use_public_form: bool = False,
 ) -> list[dict]:
     label = (
         f"{origin}_{destination}_{leg_date.isoformat()}_"
@@ -626,7 +663,15 @@ def _run_one_leg_search(
 
     print(f"[INFO] Opening {url}")
 
-    response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
+    try:
+        response = (_search_via_flights_form(page, origin, destination, leg_date)
+                    if use_public_form else page.goto(url, wait_until="domcontentloaded", timeout=25000))
+    except LegSearchError:
+        try:
+            _save_debug(page, safe_label, url, "form", _collect_page_text(page), [], [])
+        except Exception:
+            pass
+        raise
     if response and response.status >= 400:
         code = response.status
         if code in {401, 403, 429}:

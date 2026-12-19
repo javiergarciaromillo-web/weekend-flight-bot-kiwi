@@ -51,12 +51,10 @@ jobs:
                       page = context.new_page()
                       try:
                           evidence = {}
-                          rows = _run_one_leg_search(page, origin, destination, day, friday, sunday, coverage=evidence)
+                          rows = _run_one_leg_search(page, origin, destination, day, friday, sunday, coverage=evidence, use_public_form=True)
                           print(f"{origin}->{destination} {day}: {len(rows)} eligible fares; {evidence}", flush=True)
-                          if not evidence.get("parsed_count") and evidence.get("result_reason") != "provider_empty":
+                          if not rows:
                               raise RuntimeError("No verified flight observations")
-                          if "AMS" in (origin, destination) and not evidence.get("parsed_count"):
-                              raise RuntimeError("Busy AMS route returned no fares")
                       finally:
                           page.close()
               finally:
