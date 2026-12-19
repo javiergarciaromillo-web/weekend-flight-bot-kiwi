@@ -11,6 +11,7 @@ from src import report, store
 
 
 class SearchTests(unittest.TestCase):
+    @patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_shared_legs_are_queried_once_and_rebound(self):
         thu, fri = date(2026, 10, 22), date(2026, 10, 23)
         sun, mon = date(2026, 10, 25), date(2026, 10, 26)
@@ -37,6 +38,7 @@ class SearchTests(unittest.TestCase):
         self.assertGreaterEqual(save.call_count, 21)  # holiday patterns supplement baseline
         self.assertTrue(search.call_args.kwargs['allow_klm_from_ams'])
 
+    @patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_unclassified_error_is_reused_and_not_retried(self):
         pairs = [(date(2026, 10, 22), date(2026, 10, 25)), (date(2026, 10, 22), date(2026, 10, 26))]
         with patch.object(scraper, 'sync_playwright', return_value=MagicMock()), patch.object(scraper, '_run_one_leg_search', side_effect=RuntimeError('unavailable')) as call:
@@ -46,6 +48,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(call.call_count, 6)  # One per shared leg; an unclassified error is not retried.
         self.assertEqual(set(statuses.values()), {'failed'})
 
+    @patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_retry_recovers_every_pair_and_does_not_repeat_empty_results(self):
         pairs = [(date(2026, 10, 22), date(2026, 10, 25)),
                  (date(2026, 10, 21), date(2026, 10, 25))]
@@ -106,6 +109,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(scraper._filter_relevant_flights([dict(row, departure_time='10:00 AM')],
                                                         mon, 'BCN', 'AMS'), [])
 
+    @patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_friday_sunday_pairs_are_removed_everywhere(self):
         from src.planner import generate_weekend_pairs, allowed_pair
         from src.learning import _build_pairs_for_offset
@@ -264,6 +268,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(history[0]['best_combo'], 140)
             self.assertEqual(len(store.get_latest_learning_opportunities()), 1)
 
+    @patch("src.main.GOOGLE_COLLECTION_PAUSED", False)
     def test_main_saves_prices_and_traceability_before_email(self):
         from src import main as app
         pair = (date(2027, 2, 4), date(2027, 2, 7))

@@ -18,7 +18,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  collection-paused:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Record pause without collecting, publishing, or sending mail
+        shell: bash
+        run: echo '::notice::KAIROS fare collection paused; the last published report has not been replaced.'
+
   daily-guard:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -59,7 +68,7 @@ jobs:
 
   run-bot:
     needs: daily-guard
-    if: ${{ !cancelled() && (needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true') }}
+    if: ${{ false && !cancelled() && (needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -202,7 +211,7 @@ jobs:
           if-no-files-found: warn
 
   workflow-keepalive:
-    if: github.event_name == 'schedule'
+    if: ${{ false }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

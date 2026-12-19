@@ -93,6 +93,7 @@ class CoverageClassificationTests(TestCase):
         self.assertEqual([r["price"] for r in flights], [80])
         self.assertFalse(evidence["provider_results_error"])
 
+    @mock.patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_batch_does_not_retry_confirmed_exclusion(self):
         connection = card("Iberia, British Airways", "10:35 AM", "7:00 PM", "2 stops", "Price unavailable")
         calls = []

@@ -86,6 +86,7 @@ class TestSearchEvidence(TestCase):
             rows = gf._run_one_leg_search(FakePage([CARD]), *ROUTE, OUT, INC)
         self.assertEqual([r["price"] for r in rows], [29])
 
+    @mock.patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_a_recoverable_query_uses_a_new_page_and_batch_stops_on_access_denial(self):
         pages, called = [], []
         context = mock.Mock()
@@ -121,6 +122,7 @@ class TestSearchEvidence(TestCase):
         self.assertEqual(diag[ROUTE], "provider_denied")
         self.assertEqual(coverage[ROUTE]["attempts"], 2)
 
+    @mock.patch("src.scrapers.google_flights_ui.GOOGLE_COLLECTION_PAUSED", False)
     def test_provider_denial_stops_unattempted_routes(self):
         context = mock.Mock()
         context.new_page.return_value = FakePage()
