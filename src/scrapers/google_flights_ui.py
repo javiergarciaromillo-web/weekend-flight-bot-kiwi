@@ -630,12 +630,19 @@ def recover_failed_queries(pairs, rows, diagnostics, later_rows, later_diagnosti
     return result
 
 
+# Deliberate safety pause: the provider disallows automated access to results.
+GOOGLE_COLLECTION_PAUSED = True
+
+
 def search_google_flights(
     pairs: List[Tuple[date, date]],
     allow_klm_from_ams: bool = True,
     diagnostics: dict | None = None,
     coverage: dict | None = None,
 ) -> list[dict]:
+    if GOOGLE_COLLECTION_PAUSED:
+        raise RuntimeError("Google Flights automated collection is paused")
+
     pairs = [pair for pair in pairs if allowed_pair(*pair)]
     DEBUG_DIR.mkdir(parents=True, exist_ok=True)
 

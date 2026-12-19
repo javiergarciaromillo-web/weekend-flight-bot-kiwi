@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from src.horizon import HORIZON_DAYS, monitoring_plan
-from src.scrapers.google_flights_ui import search_google_flights
+from src.scrapers.google_flights_ui import GOOGLE_COLLECTION_PAUSED, search_google_flights
 from src.report import build_html_report
 from src.emailer import send_email_html
 from src.report_delivery import stage_email
@@ -24,6 +24,10 @@ from src.store import get_leg_learning_history
 
 
 def main() -> None:
+    if GOOGLE_COLLECTION_PAUSED:
+        print("[NOTICE] KAIROS fare collection paused; no report was produced or sent.")
+        return
+
     run_date = datetime.now(ZoneInfo("Europe/Amsterdam")).date()
 
     init_db()
