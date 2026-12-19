@@ -51,6 +51,7 @@ class FareCoverageTests(unittest.TestCase):
         self.assertFalse(captured.exception.retryable)
         page.wait_for_timeout.assert_not_called()
 
+    @patch("src.main.GOOGLE_COLLECTION_PAUSED", False)
     def test_main_exports_low_fare_filtered_and_failed_as_distinct(self):
         context = MagicMock()
         browser = context.__enter__.return_value.chromium.launch.return_value

@@ -68,7 +68,7 @@ jobs:
 
   run-bot:
     needs: daily-guard
-    if: ${{ false }}
+    if: ${{ false && !cancelled() && (needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
