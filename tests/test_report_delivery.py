@@ -114,6 +114,38 @@ class ReportDeliveryTests(unittest.TestCase):
         upload.assert_called_once()
 
 
+    @patch.dict(os.environ, {"PUENTE_SITE_TOKEN": "mock"})
+    @patch("src.puente.publish_report")
+    @patch("src.report_delivery.send_email_html")
+    def test_incident_coverage_blocks_both_sinks(self, send, upload):
+        stage_email(self.private, self.today, "private body")
+        for pairs, complete, ok, filtered, failed in ((130, 0, 2, 2, 194), (123, 5, 15, 4, 167)):
+            trips = [[f"out-{i}", f"in-{i}"] for i in range(pairs)]
+            flights = [
+                dict(outbound=out, inbound=inc, leg_type=leg, price=95)
+                for out, inc in trips[:complete]
+                for leg in ("outbound", "inbound")
+            ]
+            # One priced leg does not make a priced journey.
+            out, inc = trips[-1]
+            flights.append(dict(outbound=out, inbound=inc, leg_type="outbound", price=42))
+            report = dict(self.report, pairs=trips, flights=flights,
+                          queries=[{"status": s} for s in ["ok"] * ok + ["filtered_empty"] * filtered
+                                   + ["failed"] * failed])
+            for action in (lambda: publish_current(report), lambda: deliver_current(report, self.private)):
+                with self.subTest(pairs=pairs), self.assertRaisesRegex(ValueError, rf"{complete}/{pairs}"):
+                    action()
+        upload.assert_not_called()
+        send.assert_not_called()
+
+    @patch.dict(os.environ, {"PUENTE_SITE_TOKEN": "mock"})
+    @patch("src.puente.publish_report")
+    def test_ordinary_partial_or_filtered_search_preserves_publication(self, upload):
+        report = dict(self.report, queries=[{"status": s} for s in
+                      ["filtered_empty", "ok", "failed", "failed"]])
+        self.assertTrue(publish_current(report))
+        upload.assert_called_once_with(report)
+
     def test_retried_run_after_web_failure_cannot_duplicate_successful_smtp(self):
         guard_path = Path(".github/scripts/kairos_daily_guard.py")
         spec = importlib.util.spec_from_file_location("delivery_guard", guard_path)

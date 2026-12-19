@@ -59,15 +59,42 @@ def load_current_report(path: Path, current_date: date) -> dict:
     return report
 
 
+def require_report_coverage(report: dict) -> None:
+    """Reject outage-like runs without mistaking sparse planning for failure."""
+    pairs = {tuple(pair) for pair in report["pairs"]}
+    if not pairs:
+        return
+    queries = report["queries"]
+    usable = sum(q["status"] in USABLE_QUERY for q in queries)
+    if not usable:
+        raise ValueError("No verified query results; previous web snapshot retained; normal email suppressed")
+    # Require both a query outage and almost no complete journeys. A valid
+    # filtered_empty result counts as usable; deliberately unsampled journeys
+    # aren't in this denominator. Historical observations aren't in flights.
+    unverified = len(queries) - usable
+    if unverified * 5 < len(queries) * 4:
+        return
+    legs_by_pair: dict[tuple, set[str]] = {}
+    for flight in report["flights"]:
+        price = flight.get("price")
+        if type(price) not in (int, float) or not 0 < price <= 2000:
+            continue
+        key = (flight.get("outbound"), flight.get("inbound"))
+        legs_by_pair.setdefault(key, set()).add(flight.get("leg_type"))
+    complete = sum({"outbound", "inbound"} <= legs_by_pair.get(pair, set()) for pair in pairs)
+    if complete * 10 < len(pairs):
+        raise ValueError(
+            f"Severely degraded coverage: {complete}/{len(pairs)} complete journeys; "
+            f"{unverified}/{len(queries)} unverified queries; "
+            "previous web snapshot retained; normal email suppressed"
+        )
+
+
 def publish_current(report: dict) -> bool:
     if not os.environ.get("PUENTE_SITE_TOKEN"):
         print("[INFO] Web publication not configured; no upload attempted.")
         return False
-    # If the whole scheduled sample failed, let the web retain its previous
-    # timestamped snapshot and visibly fail the publication step. Empty plans
-    # are valid; a report with legitimately filtered results may also publish.
-    if report["pairs"] and not any(q["status"] in USABLE_QUERY for q in report["queries"]):
-        raise ValueError("No verified query results; previous web snapshot retained")
+    require_report_coverage(report)
     from src.puente import publish_report
 
     publish_report(report)
@@ -81,6 +108,7 @@ def deliver_current(report: dict, private_path: Path) -> None:
     if (not isinstance(payload, dict) or payload.get("run_date") != report["run_date"]
             or not isinstance(payload.get("html"), str) or not payload["html"].strip()):
         raise ValueError("Private email does not match the current report")
+    require_report_coverage(report)
     send_email_html(
         subject=f"Weekend Flight Report {report['run_date']}",
         html_body=payload["html"],
