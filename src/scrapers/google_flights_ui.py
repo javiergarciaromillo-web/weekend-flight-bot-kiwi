@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from collections import Counter
 from pathlib import Path
@@ -20,12 +22,108 @@ def _safe_name(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]+", "_", text)
 
 
+def _wire_varint(value: int) -> bytes:
+    if value < 0:
+        raise ValueError("Negative protobuf value")
+    out = bytearray()
+    while value > 127:
+        out.append((value & 127) | 128)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _wire_int(field: int, value: int) -> bytes:
+    return _wire_varint(field << 3) + _wire_varint(value)
+
+
+def _wire_bytes(field: int, value: bytes) -> bytes:
+    return _wire_varint((field << 3) | 2) + _wire_varint(len(value)) + value
+
+
+def _airport_field(code: str) -> bytes:
+    if not re.fullmatch(r"[A-Z]{3}", code):
+        raise ValueError("Expected IATA airport code")
+    return _wire_int(1, 1) + _wire_bytes(2, code.encode("ascii"))
+
+
 def _build_google_flights_url(origin: str, destination: str, leg_date: str) -> str:
-    return (
-        "https://www.google.com/travel/flights/search"
-        f"?hl=en&curr=EUR"
-        f"&q=Flights%20from%20{origin}%20to%20{destination}%20on%20{leg_date}%20one%20way"
-    )
+    """Construct an ordinary public search link for one adult, one-way economy.
+
+    Google Flights uses an undocumented structured tfs URL parameter; keep
+    this small encoder isolated so format changes are easy to detect and fix.
+    """
+    day = date.fromisoformat(leg_date).isoformat().encode("ascii")
+    leg = (_wire_bytes(2, day) + _wire_bytes(13, _airport_field(origin))
+           + _wire_bytes(14, _airport_field(destination)))
+    message = (_wire_int(1, 28) + _wire_int(2, 2) + _wire_bytes(3, leg)
+               + _wire_int(8, 1) + _wire_int(9, 1) + _wire_int(14, 1)
+               + _wire_bytes(16, _wire_int(1, (1 << 64) - 1)) + _wire_int(19, 2))
+    tfs = base64.urlsafe_b64encode(message).decode("ascii").rstrip("=")
+    return f"https://www.google.com/travel/flights/search?tfs={tfs}&hl=en&curr=EUR"
+
+
+def _read_wire_fields(data: bytes) -> list[tuple[int, int | bytes]]:
+    """Read the small protobuf subset used by public flight search links."""
+    offset = 0
+
+    def varint():
+        nonlocal offset
+        value = 0
+        for shift in range(0, 70, 7):
+            if offset >= len(data):
+                raise ValueError("Truncated field")
+            byte = data[offset]
+            offset += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("Invalid varint")
+
+    fields = []
+    while offset < len(data):
+        tag = varint()
+        field, wire = tag >> 3, tag & 7
+        if not field:
+            raise ValueError("Invalid field")
+        if wire == 0:
+            value = varint()
+        elif wire == 2:
+            size = varint()
+            if size > len(data) - offset:
+                raise ValueError("Truncated field")
+            value = data[offset:offset + size]
+            offset += size
+        else:
+            raise ValueError("Unsupported wire type")
+        fields.append((field, value))
+    return fields
+
+
+def _structured_query_matches(token: str, origin: str, destination: str, day: str) -> bool:
+    try:
+        if len(token) > 16000:
+            return False
+        raw = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+        fields = _read_wire_fields(raw)
+        legs = [v for k, v in fields if k == 3]
+        if len(legs) != 1 or not isinstance(legs[0], bytes):
+            return False
+        leg = _read_wire_fields(legs[0])
+
+        def values(number):
+            return [v for k, v in leg if k == number]
+
+        def airport(number, expected):
+            fields = values(number)
+            return (len(fields) == 1 and isinstance(fields[0], bytes)
+                    and [v for k, v in _read_wire_fields(fields[0]) if k == 2]
+                    == [expected.encode("ascii")])
+
+        return (values(2) == [day.encode("ascii")] and airport(13, origin)
+                and airport(14, destination))
+    except (ValueError, binascii.Error, UnicodeError):
+        return False
 
 
 def _click_if_present(page, selectors: list[str], timeout: int = 2500) -> bool:
@@ -55,6 +153,72 @@ def _maybe_handle_google_interstitials(page) -> None:
         ],
         timeout=3000,
     )
+
+
+
+def _search_via_flights_form(page, origin: str, destination: str, leg_date: date):
+    """Submit the public form; fail closed on denial or route/date mismatch."""
+    response = page.goto("https://www.google.com/travel/flights?hl=en&curr=EUR",
+                         wait_until="domcontentloaded", timeout=25000)
+    if response and response.status >= 400:
+        if response.status in {401, 403, 429}:
+            raise LegSearchError("provider_http_denied", "provider_denied")
+        raise LegSearchError("provider_http_error")
+    if urlparse(page.url).hostname == "consent.google.com":
+        _maybe_handle_google_interstitials(page)
+
+    def check_denial():
+        parsed = urlparse(page.url)
+        text = _collect_page_text(page).casefold()
+        if (parsed.path.startswith("/sorry/") or
+                "our systems have detected unusual traffic" in text or
+                "verify that you're not a robot" in text or
+                "access denied" in text):
+            raise LegSearchError("provider_denied", "provider_denied")
+        if parsed.hostname == "consent.google.com":
+            raise LegSearchError("provider_interstitial", "provider_denied")
+
+    check_denial()
+    phase = "ticket_type"
+    try:
+        trip = page.get_by_role("combobox", name=re.compile(r"Change ticket type", re.I))
+        trip.click(timeout=5000)
+        page.get_by_role("option", name=re.compile(r"^One way$", re.I)).click(timeout=5000)
+        for label, code in (("Where from", origin), ("Where to", destination)):
+            phase = f"airport_{code}"
+            field = page.get_by_role("combobox", name=re.compile(label, re.I))
+            field.click(timeout=5000)
+            field.fill(code, timeout=5000)
+            page.get_by_role("option", name=re.compile(r"\(" + re.escape(code) + r"\)")).click(timeout=7000)
+        phase = "departure"
+        page.get_by_placeholder("Departure", exact=True).click(timeout=5000)
+        day_label = re.compile(r"^\w+, " + leg_date.strftime("%B") + fr" {leg_date.day}, {leg_date.year}\b")
+        day = page.get_by_role("button", name=day_label)
+        for _ in range(13):
+            if day.count() and day.first.is_visible():
+                day.first.click(timeout=5000)
+                break
+            next_month = page.get_by_role("button", name=re.compile(r"^(?:Next|Next month|Go to the next month)\.?$", re.I))
+            next_month.first.click(timeout=4000)
+        else:
+            raise LegSearchError("provider_form_date_unavailable")
+        done = page.get_by_role("button", name=re.compile(r"^Done\.?$"))
+        if done.count() and done.first.is_visible():
+            done.first.click(timeout=5000)
+        phase = "submit"
+        page.get_by_role("button", name=re.compile(r"^Search(?: for flights)?$", re.I)).click(timeout=5000)
+        page.wait_for_url("**/travel/flights/search?*", timeout=7000)
+        check_denial()
+        query = parse_qs(urlparse(page.url).query).get("tfs", [""])[0]
+        if not _structured_query_matches(query, origin, destination, leg_date.isoformat()):
+            raise LegSearchError("route_or_date_mismatch")
+        return response
+    except LegSearchError:
+        raise
+    except Exception as exc:
+        check_denial()
+        print(f"[WARN] Google Flights public search form failed at {phase}: {type(exc).__name__}")
+        raise LegSearchError(f"provider_form_{phase}", retryable=False) from exc
 
 
 def _collect_page_text(page) -> str:
@@ -442,6 +606,15 @@ def _read_evidence(page, text, origin, destination, leg_date):
         raise LegSearchError("provider_denied", "provider_denied")
     if hostname == "consent.google.com":
         raise LegSearchError("provider_interstitial", "provider_denied")
+    # A generic landing page can appear while a search is loading. Let the
+    # bounded polling loop finish before classifying it as a failed search.
+    landing_page = ("find cheap flights worldwide & book your ticket" in page.title().casefold()
+                    and "find cheap flights to anywhere" in text.casefold()
+                    and "find the cheapest days to fly" in text.casefold())
+    structured_query = parse_qs(parsed_url.query).get("tfs", [""])[0]
+    if structured_query and not _structured_query_matches(
+            structured_query, origin, destination, leg_date.isoformat()):
+        raise LegSearchError("route_or_date_mismatch")
     explicit_query = parse_qs(parsed_url.query).get("q", [""])[0]
     explicit = re.search(r"\bfrom\s+([A-Z]{3})\s+to\s+([A-Z]{3})\s+on\s+(\d{4}-\d{2}-\d{2})\b",
                          explicit_query, re.I)
@@ -456,7 +629,8 @@ def _read_evidence(page, text, origin, destination, leg_date):
     provider_error = bool(lines & {"oops, something went wrong", "oops, something went wrong.",
                                    "algo salió mal", "algo salió mal."})
     evidence["provider_results_error"] = provider_error
-    explicit_empty = (not provider_error and not (evidence["card_count"] or evidence["other_route_cards"] or
+    evidence["provider_landing_page"] = landing_page
+    explicit_empty = (not provider_error and not landing_page and not (evidence["card_count"] or evidence["other_route_cards"] or
                            evidence["unknown_route_cards"]) and
                       bool(lines & {"no flights found", "no flights found.",
                                     "no flights match your search", "no flights match your search."}))
@@ -473,6 +647,7 @@ def _run_one_leg_search(
     weekend_inbound: date,
     allow_klm_from_ams: bool = True,
     coverage: dict | None = None,
+    use_public_form: bool = False,
 ) -> list[dict]:
     label = (
         f"{origin}_{destination}_{leg_date.isoformat()}_"
@@ -488,13 +663,22 @@ def _run_one_leg_search(
 
     print(f"[INFO] Opening {url}")
 
-    response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
+    try:
+        response = (_search_via_flights_form(page, origin, destination, leg_date)
+                    if use_public_form else page.goto(url, wait_until="domcontentloaded", timeout=25000))
+    except LegSearchError:
+        try:
+            _save_debug(page, safe_label, url, "form", _collect_page_text(page), [], [])
+        except Exception:
+            pass
+        raise
     if response and response.status >= 400:
         code = response.status
         if code in {401, 403, 429}:
             raise LegSearchError("provider_http_denied", "provider_denied")
         raise LegSearchError("provider_http_error", retryable=code == 408 or 500 <= code <= 599)
 
+    # Do not navigate away from a structured search during initialization.
     # Only dismiss Google's ordinary consent dialog. Never attempt access
     # after a denial or solve a bot/interstitial challenge.
     if urlparse(page.url).hostname == "consent.google.com":
@@ -503,12 +687,20 @@ def _run_one_leg_search(
     previous = None
     consistent_samples = 0
     stable = False
-    for poll in range(7):
+    for poll in range(17):
         page_text = _collect_page_text(page)
-        parsed_rows, evidence, explicit_empty, loading = _read_evidence(
-            page, page_text, origin, destination, leg_date)
+        try:
+            parsed_rows, evidence, explicit_empty, loading = _read_evidence(
+                page, page_text, origin, destination, leg_date)
+        except LegSearchError:
+            try:
+                _save_debug(page, safe_label, url, str(response.status if response else "unknown"),
+                            page_text, [], [])
+            except Exception:
+                print("[WARN] Could not save local flight debug capture")
+            raise
         unresolved = evidence["incomplete_cards"] - evidence["excluded_incomplete_cards"]
-        ready = not loading and not evidence["provider_results_error"] and (explicit_empty or (
+        ready = not loading and not evidence["provider_results_error"] and not evidence["provider_landing_page"] and (explicit_empty or (
             evidence["card_count"] > 0 and not unresolved and not evidence["unknown_route_cards"]
             and not evidence["other_route_cards"]))
         signature = (tuple((r["airline"], r["departure_time"], r["arrival_time"], r["stops"], r["price"])
@@ -518,7 +710,7 @@ def _run_one_leg_search(
             stable = True
             break
         previous = signature if ready else None
-        if poll < 6:
+        if poll < 16:
             if evidence["card_count"]:
                 try:
                     page.mouse.wheel(0, 3000)
@@ -555,6 +747,8 @@ def _run_one_leg_search(
         if coverage is not None:
             coverage["result_reason"] = "provider_empty"
         return []
+    if not stable and evidence["provider_landing_page"]:
+        raise LegSearchError("provider_search_landing_page", retryable=False)
     if not stable and evidence["provider_results_error"]:
         raise LegSearchError("provider_results_error", retryable=True)
     if not stable and (evidence["card_count"] or evidence["unknown_route_cards"]):
@@ -562,6 +756,10 @@ def _run_one_leg_search(
     if not stable and evidence["other_route_cards"]:
         raise LegSearchError("route_or_date_mismatch")
     if not stable:
+        shell = {"skip to main content", "accessibility feedback", "explore", "flights",
+                 "hotels", "vacation rentals", "change appearance", "sign in"}
+        if set(line.casefold() for line in _prepare_lines(page_text)) <= shell:
+            raise LegSearchError("provider_page_not_loaded", retryable=False)
         raise LegSearchError("no_parsed_flights", retryable=True)
     if not filtered_rows and coverage is not None:
         coverage["result_reason"] = "no_compatible_flights"
@@ -645,7 +843,6 @@ def search_google_flights(
         browser = p.chromium.launch(
             headless=True,
             args=[
-                "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
             ],
         )
@@ -653,11 +850,6 @@ def search_google_flights(
         context = browser.new_context(
             locale="en-GB",
             timezone_id="Europe/Madrid",
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/122.0.0.0 Safari/537.36"
-            ),
             viewport={"width": 1440, "height": 2600},
         )
 
