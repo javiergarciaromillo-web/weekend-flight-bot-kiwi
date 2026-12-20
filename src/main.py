@@ -45,7 +45,7 @@ def main() -> None:
     from src.family import weekend_of
     from src.booking_feedback import weekend_active
     diagnostics, query_coverage = {}, {}
-    if GOOGLE_COLLECTION_PAUSED:
+    if os.environ.get('SERPAPI_KEY'):
         pairs, rows = collect(run_date, baseline_pairs, family_plan,
                               get_market_learning_history(run_date), diagnostics, query_coverage)
         baseline_pairs = pairs

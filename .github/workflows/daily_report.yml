@@ -1,6 +1,9 @@
 name: Weekend Flight Bot
 
 on:
+  push:
+    branches: [main]
+    paths: ['src/serp_provider.py']
   workflow_dispatch:
     inputs:
       force:
@@ -101,6 +104,7 @@ jobs:
           python -m src.puente pull
           test -s data/puente-feedback.json
           test -s data/prices.db
+          python -c "import json; print('Occupied weekends:',list(json.load(open('data/puente-feedback.json')).get('weekends',{}).values()).count('covered'))"
 
       - name: Collect fares and prepare report
         id: collect

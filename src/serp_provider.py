@@ -13,8 +13,8 @@ from src.holidays import HOLIDAYS
 from src.scrapers.google_flights_ui import _build_google_flights_url, _departure_ok
 
 def request(path, **params):
+    conn = http.client.HTTPSConnection('serpapi.com', timeout=60)
     try:
-        conn = http.client.HTTPSConnection('serpapi.com', timeout=60)
         conn.request('GET', path + '?' + urlencode(dict(params, api_key=os.environ['SERPAPI_KEY'])))
         response = conn.getresponse()
         if response.status != 200:
@@ -83,6 +83,11 @@ def choose(today, pairs, plan, history, limit):
     candidates = [p for group in groups.values() for p in group]
     for pair in sorted(candidates, key=score, reverse=True):
         add(pair)
+    # Reuse fetched dates for stays spanning two weekends without extra requests.
+    from src.family import joined_pairs
+    for pair in joined_pairs(sorted(chosen)):
+        if trip_active(plan,*pair) and set(enumerate(pair)) <= used:
+            add(pair)
     return sorted(chosen)
 
 
