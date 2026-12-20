@@ -1,6 +1,9 @@
 name: Weekend Flight Bot
 
 on:
+  push:
+    branches: [main]
+    paths: ['src/serp_provider.py']
   workflow_dispatch:
     inputs:
       force:
@@ -18,16 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  collection-paused:
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Record pause without collecting, publishing, or sending mail
-        shell: bash
-        run: echo '::notice::KAIROS fare collection paused; the last published report has not been replaced.'
-
   daily-guard:
-    if: ${{ false }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -68,7 +63,7 @@ jobs:
 
   run-bot:
     needs: daily-guard
-    if: ${{ false && !cancelled() && (needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true') }}
+    if: ${{ !cancelled() && (needs.daily-guard.outputs.web == 'true' || needs.daily-guard.outputs.smtp == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -100,20 +95,25 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          playwright install chromium
 
-      - name: Read Puente preferences (optional)
-        continue-on-error: true
+
+      - name: Read private KAIROS preferences
         env:
           PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
-        run: python -m src.puente pull
+        run: |
+          python -m src.puente pull
+          test -s data/puente-feedback.json
+          test -s data/prices.db
+          python -c "import json; print('Occupied weekends:',list(json.load(open('data/puente-feedback.json')).get('weekends',{}).values()).count('covered'))"
 
       - name: Collect fares and prepare report
         id: collect
         env:
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           PYTHONUNBUFFERED: "1"
         run: |
           export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          test -n "$SERPAPI_KEY"
           python -m src.main
 
       - name: Guard web publication on workflow retries
@@ -179,14 +179,6 @@ jobs:
         if: always()
         run: rm -f -- "$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
 
-      - name: Upload report and observations
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: flight-report
-          path: data/report/
-          if-no-files-found: warn
-
       - name: Save historical DB cache
         if: always() && hashFiles('data/prices.db') != ''
         uses: actions/cache/save@v4
@@ -194,28 +186,10 @@ jobs:
           path: data/prices.db
           key: flight-db-${{ github.ref_name }}-${{ github.run_id }}
 
-      - name: Upload DB
-        if: always() && hashFiles('data/prices.db') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: flight-history
-          path: data/prices.db
-          if-no-files-found: warn
-
-      - name: Upload debug artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-pages
-          path: debug/
-          if-no-files-found: warn
-
   workflow-keepalive:
-    if: ${{ false }}
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
       actions: write
-
     steps:
-      - name: Keep scheduled workflow alive
-        uses: liskin/gh-workflow-keepalive@v1
+      - uses: liskin/gh-workflow-keepalive@v1

@@ -24,7 +24,7 @@ from src.store import get_leg_learning_history
 
 
 def main() -> None:
-    if GOOGLE_COLLECTION_PAUSED:
+    if GOOGLE_COLLECTION_PAUSED and not os.environ.get('SERPAPI_KEY'):
         print("[NOTICE] KAIROS fare collection paused; no report was produced or sent.")
         return
 
@@ -41,18 +41,20 @@ def main() -> None:
     baseline_pairs, visible_saturdays, daily_saturdays, sampled_saturdays = monitoring_plan(
         run_date, planning_start, family_plan=family_plan,
     )
-    # Long stays over adjacent weekends reuse only the departure/return dates
-    # already selected today; no extra distant dates are queried off schedule.
-    pairs = sorted(set(baseline_pairs + joined_pairs(baseline_pairs)))
-    print(f"[INFO] Monitoring {len(visible_saturdays)} weekends, "
-          f"sampling {len(sampled_saturdays)} today ({len(daily_saturdays)} daily), "
-          f"{len(pairs)} travel combinations")
-
-    print("[INFO] Scraping scheduled flight dates once...")
-    diagnostics = {}
-    query_coverage = {}
-    rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
-
+    from src.serp_provider import collect
+    from src.family import weekend_of
+    from src.booking_feedback import weekend_active
+    diagnostics, query_coverage = {}, {}
+    if os.environ.get('SERPAPI_KEY'):
+        pairs, rows = collect(run_date, baseline_pairs, family_plan,
+                              get_market_learning_history(run_date), diagnostics, query_coverage)
+        baseline_pairs = pairs
+        visible_saturdays = [d for d in visible_saturdays if weekend_active(family_plan,d)]
+        sampled_saturdays = sorted({weekend_of(a) for a,b in pairs})
+        daily_saturdays = sampled_saturdays
+    else:
+        pairs = sorted(set(baseline_pairs + joined_pairs(baseline_pairs)))
+        rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
     followup = plan_independent_checks(run_date, pairs, diagnostics, family_plan)
 
     # Save and report only the final observations after all recovery attempts.
@@ -111,7 +113,7 @@ def main() -> None:
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / 'report.html').write_text(html, encoding='utf-8')
     (report_dir / 'report.json').write_text(json.dumps({
-        'schema_version': 3,
+        'schema_version': 3, 'provider': 'SerpApi',
         'run_date': run_date,
         'pairs': pairs,
         'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},

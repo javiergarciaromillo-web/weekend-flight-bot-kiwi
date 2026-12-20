@@ -1,3 +1,9 @@
+## SerpApi · servicio diario
+
+El flujo en main consulta solo el plan gratuito de 250 búsquedas con una reserva de diez y un máximo de ocho peticiones por ejecución. Se consulta el saldo antes del lote. Un segundo intento vuelve a presupuestarse. El navegador permanece desactivado. Se requieren SERPAPI_KEY, el puente privado y la caché histórica. Si faltan, se conserva la publicación anterior.
+
+La muestra prioriza los dos fines de semana activos más próximos y rota el resto según antigüedad, festivos y movimiento de precios. Agrupa AMS y RTM por fecha. Un aeropuerto omitido se marca parcial. Los precios de calendario sin hora no se usan como ofertas. Los informes privados no se suben como artefactos públicos. La web puede actualizarse al integrar cambios del proveedor. El envío se limita a la ventana de 13 a 17 h. El detalle del rastreo directo y sus frecuencias que sigue corresponde al sistema anterior.
+
 # Weekend Flight Bot
 
 Informe diario de vuelos directos entre AMS/RTM y BCN, con histórico SQLite y envío por Gmail SMTP.
