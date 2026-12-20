@@ -88,8 +88,7 @@ def _horizon_radar(tracking, daily_saturdays=()):
     if not future:
         return ''
     html = ('<h2 style="font-size:18px;margin-top:26px">Radar de precios a largo plazo</h2>'
-            f'<p>Seguimiento de {HORIZON_DAYS} días. Las fechas lejanas se consultan 2–3 veces'
-            ' por semana: los precios anteriores no garantizan disponibilidad actual.</p>')
+            f'<p>Seguimiento de {HORIZON_DAYS} días. Muestreo adaptativo: los precios anteriores no garantizan disponibilidad actual.</p>')
     current_month = None
     for item in future:
         saturday = item['weekend']
@@ -590,10 +589,7 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
              'Cambio de precio = comparación con la última observación anterior. '
              'El mínimo solo se muestra a partir de 5 días con precio completo.<br>'
              'Vuelos directos de Vueling y Transavia; KLM también en las opciones habituales vía AMS. '
-             f'Vigilancia {HORIZON_DAYS} días: primeras 8 semanas familiares y próximas 8 semanas, diaria; '
-             'de 9 a 20 semanas, tres veces por semana; fechas más lejanas, dos veces por semana. '
-             'Los fines de semana con festivos NCIA se vigilan diariamente a menos de 110 días, '
-             'y tres veces por semana antes de ese horizonte. '
+             f'Vigilancia {HORIZON_DAYS} días: muestreo según reservas, antelación, festivos, histórico y cuota gratuita de SerpApi. '
              'Los precios del radar incluyen fecha y pueden no seguir disponibles.<br>'
              'Viajes habituales jueves/viernes a domingo/lunes, con extensiones por festivos NCIA. '
              'Ida del jueves laborable desde las 17:00; viernes laborable antes de las 08:00 '
