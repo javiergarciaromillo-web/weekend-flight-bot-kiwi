@@ -57,7 +57,7 @@ class BridgeTests(unittest.TestCase):
   guard=steps[names.index('Guard report email on workflow retries')]
   self.assertLess(names.index(collect['name']),names.index(publish['name']))
   self.assertLess(names.index(publish['name']),names.index(email['name']))
-  self.assertTrue(steps[names.index('Read Puente preferences (optional)')]['continue-on-error'])
+  self.assertFalse(steps[names.index('Read private KAIROS preferences')].get('continue-on-error',False))
   self.assertFalse(publish.get('continue-on-error',False))
   self.assertIn("!cancelled() && steps.collect.outcome == 'success'",guard['if'])
   self.assertIn("!cancelled() && steps.delivery_guard.outputs.run == 'true'",email['if'])
@@ -72,6 +72,6 @@ class BridgeTests(unittest.TestCase):
   self.assertEqual(set(jobs['daily-guard']['outputs']),{'web','smtp'})
   self.assertIn('FIRST_ATTEMPT_SMTP',guard['run'])
   self.assertIn('python -m src.report_delivery send',email['run'])
-  for n in ['Save historical DB cache','Upload DB','Upload report and observations']:
-   self.assertIn('always()',steps[names.index(n)]['if'])
-  self.assertEqual(steps[names.index('Upload report and observations')]['with']['path'],'data/report/')
+  self.assertIn('always()',steps[names.index('Save historical DB cache')]['if'])
+  self.assertNotIn('Upload report and observations',names)
+  self.assertNotIn('Upload DB',names)

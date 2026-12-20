@@ -24,7 +24,7 @@ from src.store import get_leg_learning_history
 
 
 def main() -> None:
-    if not os.environ.get('SERPAPI_KEY'):
+    if GOOGLE_COLLECTION_PAUSED and not os.environ.get('SERPAPI_KEY'):
         print("[NOTICE] KAIROS fare collection paused; no report was produced or sent.")
         return
 
@@ -45,12 +45,16 @@ def main() -> None:
     from src.family import weekend_of
     from src.booking_feedback import weekend_active
     diagnostics, query_coverage = {}, {}
-    pairs, rows = collect(run_date, baseline_pairs, family_plan,
-                          get_market_learning_history(run_date), diagnostics, query_coverage)
-    baseline_pairs = pairs
-    visible_saturdays = [d for d in visible_saturdays if weekend_active(family_plan,d)]
-    sampled_saturdays = sorted({weekend_of(a) for a,b in pairs})
-    daily_saturdays = sampled_saturdays
+    if GOOGLE_COLLECTION_PAUSED:
+        pairs, rows = collect(run_date, baseline_pairs, family_plan,
+                              get_market_learning_history(run_date), diagnostics, query_coverage)
+        baseline_pairs = pairs
+        visible_saturdays = [d for d in visible_saturdays if weekend_active(family_plan,d)]
+        sampled_saturdays = sorted({weekend_of(a) for a,b in pairs})
+        daily_saturdays = sampled_saturdays
+    else:
+        pairs = sorted(set(baseline_pairs + joined_pairs(baseline_pairs)))
+        rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
     followup = plan_independent_checks(run_date, pairs, diagnostics, family_plan)
 
     # Save and report only the final observations after all recovery attempts.
