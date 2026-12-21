@@ -39,7 +39,7 @@ def budget(account, today):
     return min(8, remaining, max(2, round(remaining / max(days, 1))))
 
 
-def choose(today, pairs, plan, history, limit):
+def choose(today, pairs, plan, history, limit, quota=None):
     observations = defaultdict(list)
     for row in history:
         if row['coverage_complete'] and str(row['run_date']) < str(today):
@@ -80,6 +80,19 @@ def choose(today, pairs, plan, history, limit):
             # Recent dispersion matters independently of the current level.
             recent = prices[-7:]
             weight *= 1 + min(.6,(max(recent)-min(recent))/median(recent))
+        if quota:
+            # Soft envelopes: leave the first two weekends protected. Prefer
+            # material drops and rotate distant checks into spare slots.
+            if lead>140:
+                weight *= 1.5 if quota['explore']<15 else .4
+            if len(obs)>=4 and quota['deal']<20:
+                base = median(prices[:-1])
+                if base-prices[-1]>=20 and prices[-1]<=base*.85:
+                    weight *= 2
+            if quota['normal']>=200 and lead<=140:
+                weight *= .7
+            if (date.fromisoformat(quota['renewal'])-today).days<=4 and lead>140:
+                weight *= 3
         if pair != min(groups[weekend_of(a)], key=rank):
             weight *= .42
         return age*weight
@@ -149,7 +162,7 @@ def collect(today, candidates, plan, history, diagnostics, coverage):
         q = batch.q = reconcile(batch.q,account,today)
         cap = min(q['limit'],budget(account,today))
         audit = today.weekday()==2 and cap>=5
-        pairs = choose(today,candidates,plan,history,cap-int(audit))
+        pairs = choose(today,candidates,plan,history,cap-int(audit),quota=q)
         batch.pairs = pairs
     cache = {}
     recent = defaultdict(list)

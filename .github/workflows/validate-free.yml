@@ -1,8 +1,6 @@
 name: Private backup verification
 on:
-  push:
-    branches: ['fix/kairos-private-limits']
-    paths: ['.github/workflows/validate-free.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
