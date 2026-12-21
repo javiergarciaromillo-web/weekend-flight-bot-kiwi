@@ -61,8 +61,21 @@ def choose(today, pairs, plan, history, limit, quota=None):
         if pair not in chosen and len(used | keys) <= limit:
             chosen.append(pair)
             used.update(keys)
-    for sat in sorted(groups)[:2]:
-        add(min(groups[sat], key=rank))
+    # A normal weekend has three eligible pairs but only four unique legs.
+    # Preserve the second weekend's best pair once six searches fit.
+    weekends = sorted(groups)
+    if not weekends:
+        return []
+    first = groups[weekends[0]]
+    core = [p for p in first if (p[0].weekday(), (p[1]-p[0]).days)
+            in {(3, 3), (3, 4), (4, 2), (4, 3)}]
+    if limit >= 4 and core:
+        for pair in sorted(core, key=rank):
+            add(pair)
+    else:
+        add(min(first, key=rank))
+    if len(weekends) > 1:
+        add(min(groups[weekends[1]], key=rank))
     def score(pair):
         a,b = pair
         obs = sorted(observations[pair])[-30:]
@@ -97,8 +110,38 @@ def choose(today, pairs, plan, history, limit, quota=None):
             weight *= .42
         return age*weight
     candidates = [p for group in groups.values() for p in group]
-    for pair in sorted(candidates, key=score, reverse=True):
-        add(pair)
+    ranked = sorted(candidates, key=score, reverse=True)
+    # Prefer an additional weekend over another variant when two legs fit.
+    last_seen = {}
+    for pair, obs in observations.items():
+        if obs:
+            sat = weekend_of(pair[0])
+            last_seen[sat] = max(last_seen.get(sat, date.min), max(d for d,_ in obs))
+    # Rotate by weekend, not by individual variant. Revisit recent dates
+    # only when no older options are due. Preserve price ranking within a tier.
+    def recent(pair):
+        sat = weekend_of(pair[0])
+        lead = (sat - today).days
+        window = 7 if lead <= 60 else 14 if lead <= 110 else 30
+        return (today-last_seen.get(sat, date.min)).days < window
+    visited = {weekend_of(a) for a,b in chosen}
+    for pair in sorted(ranked, key=recent):
+        sat = weekend_of(pair[0])
+        if sat not in visited:
+            add(pair)
+            if pair in chosen:
+                visited.add(sat)
+    # With one spare search and unexplored weekends, let the existing
+    # quota calculation carry the balance forward. Never increase its cap.
+    save_one = (limit == 7 and len(used) == 6 and
+                len(weekends) > len(visited))
+    for pair in ranked:
+        if not save_one or set(enumerate(pair)) <= used:
+            add(pair)
+    # Some earlier candidates became free only after a later selection.
+    for pair in candidates:
+        if set(enumerate(pair)) <= used:
+            add(pair)
     # Reuse fetched dates for stays spanning two weekends without extra requests.
     from src.family import joined_pairs
     for pair in joined_pairs(sorted(chosen)):
