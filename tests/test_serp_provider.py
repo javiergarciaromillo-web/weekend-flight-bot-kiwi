@@ -30,3 +30,50 @@ class TestProvider(unittest.TestCase):
         self.assertEqual(diag['RTM','BCN',d],'partial')
         f['departure_airport']['time']='2030-01-04 15:29'
         self.assertFalse(decode(p,d,True,diag,{}))
+
+    def test_nearest_weekend_and_rotation(self):
+        from datetime import timedelta
+        from src.planner import generate_weekend_pairs
+        start = date(2030, 1, 1)
+        pairs = generate_weekend_pairs(start, 4)
+        core = {(date(2030, 1, a), date(2030, 1, b))
+                for a,b in [(3,6), (3,7), (4,7)]}
+        for cap in range(9):
+            chosen = choose(start, pairs, {}, [], cap)
+            legs = {key for p in chosen for key in enumerate(p)}
+            self.assertLessEqual(len(legs), cap)
+            self.assertNotIn((date(2030,1,4),date(2030,1,6)), chosen)
+            if cap >= 4:
+                self.assertTrue(core.issubset(chosen))
+            if cap >= 6:
+                self.assertIn((date(2030,1,11), date(2030,1,14)), chosen)
+            if cap == 7:
+                self.assertEqual(len(legs), 6)
+            if cap == 8:
+                self.assertTrue(any(a.day >= 17 for a,b in chosen))
+        for status in [{'weekends': {'2030-01-05':'covered'}},
+                       {'partial_weekends': {'2030-01-05':{}}}]:
+            chosen = choose(start, pairs, status, [], 6)
+            self.assertTrue({(a+timedelta(days=7),b+timedelta(days=7))
+                             for a,b in core}.issubset(chosen))
+            self.assertFalse(any(a.day <= 5 for a,b in chosen))
+
+    def test_rotate_weekend_not_just_flight_pair(self):
+        from datetime import timedelta
+        from src.planner import generate_weekend_pairs
+        start = date(2030, 1, 1)
+        options = generate_weekend_pairs(start, 4)
+        history = [dict(coverage_complete=True, run_date=start-timedelta(days=1),
+                        outbound=date(2030,1,18), inbound=date(2030,1,21), price=70)]
+        chosen = choose(start, options, {}, history, 8)
+        self.assertIn((date(2030,1,25), date(2030,1,28)), chosen)
+        self.assertFalse(any(a.day in (17,18) for a,b in chosen))
+
+    def test_no_synthetic_pair_or_duplicate_charge(self):
+        from src.planner import generate_weekend_pairs
+        today = date(2030, 1, 1)
+        pairs = generate_weekend_pairs(today, 1)
+        self.assertEqual(choose(today, [], {}, [], 8), [])
+        self.assertEqual(choose(today, pairs * 2, {}, [], 4), sorted(pairs))
+        subset = pairs[:1] + pairs[2:]
+        self.assertEqual(choose(today, subset, {}, [], 4), sorted(subset))
