@@ -1,0 +1,53 @@
+name: Calendar sample
+on:
+  push:
+    branches: [test/calendar-availability-dec21]
+    paths: ['.github/workflows/calendar-sample.yml']
+permissions: {}
+jobs:
+  sample:
+    if: github.run_attempt == 1 && github.event.before == 'bd625bd14e8d8d273633a31944037120497368a2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Probe one public calendar without raw logs
+        env:
+          KEY: ${{ secrets.SERPAPI_KEY }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, os, http.client, urllib.parse
+          def get(path, **kw):
+              c=http.client.HTTPSConnection("serpapi.com", timeout=55)
+              try:
+                  c.request("GET",path+"?"+urllib.parse.urlencode(dict(kw,api_key=os.environ["KEY"])))
+                  response=c.getresponse()
+                  print("HTTP",response.status)
+                  return json.load(response)
+              except Exception:
+                  raise SystemExit("Request incomplete. Do not retry.") from None
+              finally:
+                  c.close()
+          today=dt.date.today()
+          if str(today)!="2026-12-21": raise SystemExit("Expired")
+          before=get("/account.json")
+          left=before["plan_searches_left"]
+          if not (float(before["plan_monthly_price"])==0 and before["searches_per_month"]==250 and left>15):
+              raise SystemExit("Ineligible")
+          start=dt.date(2027,2,1)
+          end=dt.date(2027,3,31)
+          data=get("/search.json",engine="google_flights_calendar",departure_id="AMS",arrival_id="BCN",
+                   date_range_start=start,date_range_end=end,type=2,adults=1,stops=1,outbound_times="17,23",gl="es",hl="en",currency="EUR")
+          after=get("/account.json")
+          print("Credit delta",left-after["plan_searches_left"])
+          print("Success",data.get("search_metadata",{}).get("status")=="Success")
+          print("Filters echoed", {k:data.get("search_parameters",{}).get(k) for k in ("outbound_times","stops","type","currency")})
+          prices={}
+          for item in data.get("prices",[]):
+              day=dt.date.fromisoformat(item["outbound_date"])
+              fare=item.get("price")
+              if start<=day<=end and isinstance(fare,(int,float)) and fare>0:
+                  prices[day]=fare
+          print("Calendar dates",len(prices))
+          print("Public sample by day",[(day.isoformat(),prices[day]) for day in sorted(prices) if day.weekday() in (3,4)])
+          if not prices: raise SystemExit("No usable calendar")
+          PY
