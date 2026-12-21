@@ -102,7 +102,8 @@ class CoverageClassificationTests(TestCase):
             def goto(self, url, **kwargs):
                 response = super().goto(url, **kwargs)
                 calls.append(url)
-                self.frames = [connection if "BCN%20to%20RTM" in url else "No flights found."]
+                expected = gf._build_google_flights_url("BCN", "RTM", JUN_IN.isoformat())
+                self.frames = [connection if url == expected else "No flights found."]
                 return response
 
         playwright = mock.Mock()
