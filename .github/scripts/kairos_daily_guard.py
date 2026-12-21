@@ -17,7 +17,7 @@ def when(value):
 
 
 def inspect(runs, fetch_jobs, own, current_attempt, today, phase="smtp"):
-    step_name = {"smtp": "Run bot", "web": "Publish current report to Puente"}[phase]
+    step_name = {"collect": "Collect fares and prepare report", "smtp": "Run bot", "web": "Publish current report to Puente"}[phase]
     verdict = "run"
     found_previous = current_attempt == 1
     for run in runs:
@@ -65,7 +65,7 @@ def inspect(runs, fetch_jobs, own, current_attempt, today, phase="smtp"):
                         continue
                     if local_start.date() != today:
                         continue
-                    if step.get("conclusion") == "success":
+                    if phase == "collect" or step.get("conclusion") == "success":
                         return "skip"
                     # Never risk repeating an uncertain email send. A terminal
                     # web failure can be retried: publication replaces a dated
@@ -91,7 +91,7 @@ def pages(path, key, *filters):
 
 def main():
     phase = os.environ.get("KAIROS_GUARD_PHASE", "smtp")
-    if phase not in {"smtp", "web"}:
+    if phase not in {"smtp", "web", "collect"}:
         raise ValueError(f"Unknown daily guard phase: {phase}")
     if phase == "smtp" and os.environ.get("FORCE_REPORT") == "true":
         verdict = "run"
