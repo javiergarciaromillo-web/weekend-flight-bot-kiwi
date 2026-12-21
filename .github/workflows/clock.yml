@@ -1,0 +1,44 @@
+name: KAIROS clock
+on:
+  workflow_dispatch:
+  push:
+    branches: [kairos-clock]
+    paths: ['clock/tick.txt']
+permissions: {}
+jobs:
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Dispatch verified. No fares, publication or email.'
+  relay:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/kairos-clock'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: clock
+      - name: Validate marker and request protected main workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          value=$(cat clock/tick.txt)
+          if [ "$value" = "probe" ]; then
+            gh workflow run clock.yml --ref main
+            exit 0
+          fi
+          export TZ=Europe/Madrid
+          case "$value" in
+            "$(date +%F) 13") slot=13 ;;
+            "$(date +%F) 15") slot=15 ;;
+            *) echo "Invalid or expired marker"; exit 1 ;;
+          esac
+          hour=$(date +%H)
+          if [ "$hour" != "$slot" ]; then echo "Outside requested slot"; exit 0; fi
+          gh workflow run daily_report.yml --ref main -f force=false
