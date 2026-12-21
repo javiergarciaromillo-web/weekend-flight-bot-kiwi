@@ -1,72 +1,13 @@
-name: KAIROS isolated fare check
+name: Offline provider checks
 on:
-  push:
-    branches: ['test/kairos-serpapi-20261220']
-    paths: ['.github/workflows/serpapi-check.yml']
-permissions: {}
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  verify:
-    if: github.run_attempt == 1
+  offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
     steps:
-      - name: Check free quota and five searches without publication
-        env:
-          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
-        run: |
-          python3 -u - <<'PY'
-          import os, json, http.client, urllib.parse, datetime
-          key=os.environ.pop("SERPAPI_KEY","")
-          if not key: raise SystemExit("Missing SERPAPI_KEY")
-          def get(path, **args):
-              try:
-                  conn=http.client.HTTPSConnection("serpapi.com",timeout=65)
-                  conn.request("GET",path+"?"+urllib.parse.urlencode(dict(args,api_key=key)))
-                  r=conn.getresponse()
-                  if r.status!=200: raise SystemExit(f"Provider HTTP {r.status}")
-                  obj=json.load(r)
-                  if "error" in obj: raise SystemExit("Provider error")
-                  return obj
-              except Exception as e:
-                  raise SystemExit(type(e).__name__) from None
-          def balance():
-              a=get("/account.json")
-              if float(a.get("plan_monthly_price",-1))!=0: raise SystemExit("Free plan unconfirmed")
-              left=int(a["plan_searches_left"])
-              print("Free plan",int(a["searches_per_month"]),"left",left)
-              return left
-          if balance()<5: raise SystemExit("Insufficient reserve")
-          def search(src,dst,engine="google_flights",**args):
-              return get("/search.json",engine=engine,departure_id=src,arrival_id=dst,type=2,stops=1,currency="EUR",hl="en",gl="es",**args)
-          seen=set()
-          ok=True
-          for day,out in [("2027-02-19",True),("2027-02-22",False),("2027-03-12",True),("2027-03-15",False)]:
-              src,dst=("AMS,RTM","BCN") if out else ("BCN","AMS,RTM")
-              data=search(src,dst,outbound_date=day)
-              fares=set()
-              for item in data.get("best_flights",[])+data.get("other_flights",[]):
-                  legs=item.get("flights",[])
-                  if len(legs)!=1: continue
-                  f=legs[0]
-                  a,b=f["departure_airport"],f["arrival_airport"]
-                  x,y=a["id"],b["id"]
-                  if x not in src.split(",") or y not in dst.split(","): continue
-                  dep,arr=map(datetime.datetime.fromisoformat,[a["time"],b["time"]])
-                  if str(dep.date())!=day or arr<=dep: continue
-                  carrier=f.get("flight_number","").split(" ")[0]
-                  if carrier not in ("HV","VY","KL") or (carrier=="KL" and "AMS" not in (x,y)): continue
-                  price=item.get("price")
-                  if not isinstance(price,(int,float)) or not 0<price<=2000: continue
-                  seen.add((x,y))
-                  t=dep.strftime("%H:%M")
-                  if (t<"08:00" or t>="15:30") if out else (t>="17:00" or (arr.date()==dep.date() and arr.hour<9)):
-                      fares.add((price,x,y,carrier,t,arr.strftime("%H:%M")))
-              print(day,"valid",len(fares),sorted(fares)[:6])
-              ok &= bool(fares)
-          print("Directions",sorted(seen))
-          cal=search("AMS","BCN","google_flights_calendar",date_range_start="2027-04-01",date_range_end="2027-04-30")
-          dates={p["outbound_date"] for p in cal.get("prices",[]) if p.get("price",0) and p.get("outbound_date","").startswith("2027-04-")}
-          print("Calendar days",len(dates))
-          balance()
-          if not (ok and dates and len(seen)==4): raise SystemExit("Partial evidence")
-          PY
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m compileall -q src
