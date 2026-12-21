@@ -80,7 +80,8 @@ class TestLimits(unittest.TestCase):
         pairs=[(date(2030,1,4),date(2030,1,7)),(date(2030,1,11),date(2030,1,14))]
         with patch.dict(os.environ,{'PUENTE_SITE_TOKEN':'fixture','KAIROS_REPLAY':''}), patch.object(quota,'read',read), patch.object(quota,'write',write), patch.object(quota,'local_day',return_value=D), patch.object(serp_provider,'request',side_effect=provider) as api:
             _,rows=collect(D,pairs,{},[],{},{})
-            self.assertEqual(len(rows),2)
+            self.assertEqual({r['leg_date'] for r in rows},set(pairs[0]))
+            self.assertEqual(len([r for r in rows if (r['outbound'],r['inbound'])==pairs[0]]),2)
             self.assertEqual(read('ledger')[0]['count'],3)
             self.assertEqual(api.call_count,4)
             api.reset_mock()
