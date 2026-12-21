@@ -33,7 +33,7 @@ def budget(account, today):
     if (float(account['plan_monthly_price']) != 0 or account['searches_per_month'] != 250):
         raise RuntimeError('Expected free 250 plan')
     days = (date.fromisoformat(account['plan_renewal_date']) - today).days
-    remaining = min(250, int(account['plan_searches_left'])) - 10
+    remaining = min(250, int(account['plan_searches_left'])) - 15
     if remaining < 2:
         raise RuntimeError('Reserve protected')
     return min(8, remaining, max(2, round(remaining / max(days, 1))))
@@ -77,6 +77,9 @@ def choose(today, pairs, plan, history, limit):
                 weight *= 1.7
             if prices[-1] <= min(prices)*1.03:
                 weight *= 1.15
+            # Recent dispersion matters independently of the current level.
+            recent = prices[-7:]
+            weight *= 1 + min(.6,(max(recent)-min(recent))/median(recent))
         if pair != min(groups[weekend_of(a)], key=rank):
             weight *= .42
         return age*weight
@@ -135,17 +138,82 @@ def decode(payload, day, outbound, diagnostics, coverage):
 
 
 def collect(today, candidates, plan, history, diagnostics, coverage):
-    cap = budget(request('/account.json'), today)
-    pairs = choose(today,candidates,plan,history,cap)
+    from src.quota import Batch, reconcile
+    replay = os.getenv('KAIROS_REPLAY')=='1'
+    batch = Batch(today,replay)
+    if replay:
+        pairs = [p for p in batch.pairs if trip_active(plan,*p)]
+        audit = False
+    else:
+        account = request('/account.json')
+        q = batch.q = reconcile(batch.q,account,today)
+        cap = min(q['limit'],budget(account,today))
+        audit = today.weekday()==2 and cap>=5
+        pairs = choose(today,candidates,plan,history,cap-int(audit))
+        batch.pairs = pairs
     cache = {}
-    for i,day in sorted({k for p in pairs for k in enumerate(p)}):
-        src,dst = ('BCN','AMS,RTM') if i else ('AMS,RTM','BCN')
-        data = request('/search.json',engine='google_flights',departure_id=src,
+    recent = defaultdict(list)
+    for r in history:
+        if r['coverage_complete'] and str(r['run_date'])<str(today):
+            recent[str(r['outbound']),str(r['inbound'])].append(r['price'])
+    def category(i,day):
+        for a,b in pairs:
+            prices = recent[str(a),str(b)]
+            if (a,b)[i]==day and len(prices)>=4 and q['deal']<20:
+                base = median(prices[-15:-1])
+                if base-prices[-1]>=20 and prices[-1]<=base*.85:
+                    return 'deal'
+        if (day-today).days>140 and q['explore']<15:
+            return 'explore'
+        return 'normal'
+    def query(i,day,airport):
+        src,dst = ('BCN',airport) if i else (airport,'BCN')
+        return request('/search.json',engine='google_flights',departure_id=src,
                        arrival_id=dst,outbound_date=str(day),type=2,stops=1,
                        currency='EUR',hl='en',gl='es')
-        cache[i,day] = decode(data,day,i==0,diagnostics,coverage)
+    keys = sorted({k for p in pairs for k in enumerate(p)},key=lambda k:(k[1],k[0]))
+    for i,day in keys:
+        key = f'{i}-{day}'
+        if replay:
+            cache[i,day] = batch.restore(key,diagnostics,coverage)
+            for airport in ('AMS','RTM'):
+                route = ('BCN',airport,day) if i else (airport,'BCN',day)
+                diagnostics.setdefault(route,'failed')
+            continue
+        batch.debit(category(i,day))
+        d,c = {},{}
+        try:
+            rows = decode(query(i,day,'AMS,RTM'),day,i==0,d,c)
+        except (RuntimeError,ValueError,TypeError,KeyError):
+            if not any(cache.get((0,a)) and cache.get((1,b)) for a,b in pairs):
+                raise
+            print('[WARN] Provider interrupted. Rebuilding with completed observations only.')
+            os.environ['KAIROS_REPLAY']='1'
+            return collect(today,candidates,plan,history,diagnostics,coverage)
+        batch.save(key,rows,d,c)
+        cache[i,day] = rows
+        diagnostics.update(d)
+        coverage.update(c)
     if not any(cache[0,a] and cache[1,b] for a,b in pairs):
         raise RuntimeError('No complete priced journey; retaining prior report')
-    print(f'[INFO] SerpApi searches: {len(cache)} of {cap}, historical records: {len(history)}')
+    if audit:
+        week = today.toordinal()//7
+        i = week%2
+        airport = ('AMS','RTM')[(week//2)%2]
+        day = pairs[0][i]
+        batch.debit('audit')
+        try:
+            single = decode(query(i,day,airport),day,i==0,{}, {})
+            def best(rows):
+                return min((r['price'] for r in rows if airport in
+                            (r['origin'],r['destination'])),default=None)
+            direct,group = best(single),best(cache[i,day])
+            label = lambda n: f'{n} €' if n else 'sin verificar'
+            q['comparison'] = f'{today} · {airport} · individual {label(direct)} / conjunta {label(group)}'
+        except (ValueError,TypeError,KeyError,RuntimeError):
+            q['comparison'] = f'{today} · sin verificar'
+        from src.operations import write
+        write('ledger',q,batch.version)
+    print(f'[INFO] Provider requests this run: {0 if replay else q["count"]}')
     return pairs,[dict(row,outbound=a,inbound=b) for a,b in pairs
                   for k in enumerate((a,b)) for row in cache[k]]

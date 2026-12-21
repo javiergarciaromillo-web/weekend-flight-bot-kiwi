@@ -1,7 +1,7 @@
-name: Private report validation
+name: Private backup verification
 on:
   push:
-    branches: ['feature/kairos-free-fares']
+    branches: ['fix/kairos-private-limits']
     paths: ['.github/workflows/validate-free.yml']
 permissions:
   contents: read
@@ -21,27 +21,13 @@ jobs:
           path: data/prices.db
           key: flight-db-main-validation
           restore-keys: flight-db-main-
-      - run: pip install -q -r requirements.txt
+      - run: pip install -q -r requirements.txt cryptography
       - env:
           PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
         run: |
-          python -m src.puente pull
-          test -s data/puente-feedback.json
-          python -c "import json; print('Covered',list(json.load(open('data/puente-feedback.json')).get('weekends',{}).values()).count('covered'))"
           test -s data/prices.db
-      - name: Validate report locally without delivery
-        env:
-          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
-        run: |
-          export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/stage.json"
-          python -m src.main
-          python - <<'PY'
-          import json
-          from src.puente import build_bundle
-          from src.report_delivery import require_report_coverage
-          r=json.load(open('data/report/report.json'))
-          require_report_coverage(r)
-          b=build_bundle(r)
-          print("Validated",len(b['trips']),len(r['flights']),len(b['history']))
-          assert b['history'] and r['flights']
-          PY
+          python -m src.operations restore
+          python -m src.operations save
+          mv data/prices.db "$RUNNER_TEMP/original.db"
+          python -m src.operations restore
+          cmp "$RUNNER_TEMP/original.db" data/prices.db
