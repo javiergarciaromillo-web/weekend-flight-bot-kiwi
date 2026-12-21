@@ -270,6 +270,13 @@ def collect(today, candidates, plan, history, diagnostics, coverage):
             q['comparison'] = f'{today} · sin verificar'
         from src.operations import write
         write('ledger',q,batch.version)
+    elif not replay and q['count'] < cap:
+        try:
+            from src.calendar_probe import probe
+            probe(batch, cap, request)
+        except Exception:
+            # Optional diagnostics must never prevent publication.
+            print('[WARN] Calendar diagnostic unverified.')
     print(f'[INFO] Provider requests this run: {0 if replay else q["count"]}')
     return pairs,[dict(row,outbound=a,inbound=b) for a,b in pairs
                   for k in enumerate((a,b)) for row in cache[k]]
