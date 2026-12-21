@@ -1,9 +1,6 @@
 name: Weekend Flight Bot
 
 on:
-  push:
-    branches: [main]
-    paths: ['src/serp_provider.py']
   workflow_dispatch:
     inputs:
       force:
@@ -130,6 +127,7 @@ jobs:
         run: |
           python -m src.puente pull
           test -s data/puente-feedback.json
+          python -m src.operations restore
           test -s data/prices.db
           python -c "import json; print('Occupied weekends:',list(json.load(open('data/puente-feedback.json')).get('weekends',{}).values()).count('covered'))"
 
@@ -137,6 +135,7 @@ jobs:
         id: collect
         env:
           SERPAPI_KEY: ${{ steps.prior.outputs.run == 'true' && secrets.SERPAPI_KEY || '' }}
+          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
           SNAPSHOT_KEY: ${{ secrets.PUENTE_SITE_TOKEN }}
           REUSE: ${{ steps.snapshot.outputs.cache-hit }}
           DAY: ${{ steps.day.outputs.date }}
@@ -147,7 +146,7 @@ jobs:
           if [ "$REUSE" = true ]; then
             python .github/scripts/daily_snapshot.py restore
           else
-            test -n "$SERPAPI_KEY" || { echo "::error::Already attempted today. No repeat searches."; exit 1; }
+            if [ -z "$SERPAPI_KEY" ]; then export KAIROS_REPLAY=1; fi
             python -m src.main
             python .github/scripts/daily_snapshot.py save
           fi
@@ -218,9 +217,21 @@ jobs:
           export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           python -m src.report_delivery send
 
+      - name: Record SMTP acceptance
+        if: ${{ !cancelled() && steps.send_report.outcome == 'success' }}
+        env:
+          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
+        run: python -m src.operations mail
+
       - name: Remove private email staging
         if: always()
         run: rm -f -- "$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+
+      - name: Back up and verify private history
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        env:
+          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
+        run: python -m src.operations save
 
       - name: Save historical DB cache
         if: always() && hashFiles('data/prices.db') != ''

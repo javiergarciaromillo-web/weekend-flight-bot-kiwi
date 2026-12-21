@@ -24,7 +24,7 @@ from src.store import get_leg_learning_history
 
 
 def main() -> None:
-    if GOOGLE_COLLECTION_PAUSED and not os.environ.get('SERPAPI_KEY'):
+    if GOOGLE_COLLECTION_PAUSED and not (os.environ.get('SERPAPI_KEY') or os.getenv('KAIROS_REPLAY')):
         print("[NOTICE] KAIROS fare collection paused; no report was produced or sent.")
         return
 
@@ -45,7 +45,7 @@ def main() -> None:
     from src.family import weekend_of
     from src.booking_feedback import weekend_active
     diagnostics, query_coverage = {}, {}
-    if os.environ.get('SERPAPI_KEY'):
+    if os.environ.get('SERPAPI_KEY') or os.getenv('KAIROS_REPLAY'):
         pairs, rows = collect(run_date, baseline_pairs, family_plan,
                               get_market_learning_history(run_date), diagnostics, query_coverage)
         baseline_pairs = pairs
