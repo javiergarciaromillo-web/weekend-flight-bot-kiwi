@@ -39,6 +39,11 @@ def prices(api, origin, days, diagnostic=None):
     archive = meta.get('id')
     if diagnostic is not None and isinstance(archive, str) and re.fullmatch('[a-fA-F0-9]{24}', archive):
         diagnostic['archive_id'] = archive
+    info = result.get('search_information')
+    if isinstance(info, dict) and info.get('flights_results_state') == 'Fully empty':
+        raise InvalidCalendar('Calendar devolvió Fully empty')
+    if 'error' in result:
+        raise InvalidCalendar('error del proveedor')
     if meta.get('status') != 'Success':
         raise InvalidCalendar('proveedor sin estado Success')
     echo = result.get('search_parameters')
