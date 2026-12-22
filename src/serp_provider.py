@@ -24,7 +24,9 @@ def request(path, **params):
         raise RuntimeError('SerpApi unavailable') from None
     finally:
         conn.close()
-    if 'error' in data:
+    # Calendar can report Success and a Fully empty error together.
+    # Only its dedicated validator handles that payload and archive ID.
+    if 'error' in data and params.get('engine') != 'google_flights_calendar':
         raise RuntimeError('Provider returned an error')
     return data
 
