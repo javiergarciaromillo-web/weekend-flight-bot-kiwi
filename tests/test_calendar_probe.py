@@ -71,3 +71,35 @@ class CalendarProbe(TestCase):
             with self.assertRaises(ValueError):
                 prices(lambda p, **kw: response(p, **{**kw, **bad}), 'AMS,RTM', 180)
         self.assertEqual(len(prices(response, 'AMS', 300)), 300)
+
+    def test_existing_trial_no_retry_and_no_provider_text(self):
+        q = self.b.q
+        q['calendar_trial'] = dict(last='2026-12-21', results=['AMS 300d sin verificar'])
+        api = Mock(side_effect=RuntimeError('sensitive raw data'))
+        probe(self.b, 7, api)
+        self.assertEqual(api.call_args.kwargs['date_range_end'], str(START + timedelta(days=179)))
+        self.assertNotIn('sensitive', str(q))
+        self.assertIn('error interno', q['comparison'])
+        self.assertEqual(q['count'], 7)
+
+    def test_diagnostic_labels(self):
+        from src.calendar_probe import reason
+        self.assertEqual(reason(RuntimeError('SerpApi HTTP 400')), 'SerpApi HTTP 400')
+        self.assertNotIn('secret', reason(RuntimeError('SerpApi HTTP 400 secret')))
+        for changes, expected in [({'prices': []}, 'vacía'), ({'prices': None}, 'ausente'),
+                                  ({'prices': [{}]}, 'fecha inválida'),
+                                  ({'prices': [{'outbound_date':'2031-02-01'}]}, 'fuera de rango')]:
+            with self.assertRaisesRegex(ValueError, expected):
+                prices(lambda p, **kw: {**response(p, **kw), **changes}, 'AMS', 180)
+
+    def test_archive_and_mismatch(self):
+        def api(path, **kw):
+            data = response(path, **kw)
+            data['search_metadata']['id'] = 'a' * 24
+            data['search_parameters']['outbound_times'] = 'private value'
+            return data
+        probe(self.b, 7, api)
+        q = self.b.q
+        self.assertIn('discrepancia en outbound_times', q['comparison'])
+        self.assertNotIn('private value', str(q))
+        self.assertEqual(q['calendar_trial']['diagnostics'][0]['archive_id'], 'a' * 24)
