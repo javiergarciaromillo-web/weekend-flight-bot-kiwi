@@ -103,3 +103,28 @@ class CalendarProbe(TestCase):
         self.assertIn('discrepancia en outbound_times', q['comparison'])
         self.assertNotIn('private value', str(q))
         self.assertEqual(q['calendar_trial']['diagnostics'][0]['archive_id'], 'a' * 24)
+
+    def test_calendar_empty_error_is_not_no_flights(self):
+        import json
+        from io import BytesIO
+        from src.serp_provider import request
+        payload = dict(search_metadata=dict(status='Success', id='b' * 24),
+                       search_information=dict(flights_results_state='Fully empty'),
+                       error='private provider message')
+        def reply():
+            response = BytesIO(json.dumps(payload).encode())
+            response.status = 200
+            return response
+        with patch.dict('os.environ', SERPAPI_KEY='offline'), patch('http.client.HTTPSConnection') as conn:
+            conn.return_value.getresponse.side_effect = reply
+            probe(self.b, 7, request)
+            q = self.b.q
+            self.assertIn('sin verificar (Calendar devolvió Fully empty)', q['comparison'])
+            self.assertEqual(q['calendar_trial']['diagnostics'][0]['archive_id'], 'b' * 24)
+            self.assertNotIn('private provider message', str(q))
+            self.assertEqual(conn.return_value.request.call_count, 1)
+            with self.assertRaises(RuntimeError):
+                request('/search.json', engine='google_flights')
+            del payload['search_information']
+            with self.assertRaisesRegex(ValueError, 'error del proveedor'):
+                prices(request, 'AMS', 180)
