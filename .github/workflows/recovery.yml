@@ -1,0 +1,81 @@
+name: KAIROS private history export
+on:
+  push:
+    branches: [kairos-recovery-20261223]
+    paths: ['.github/workflows/recovery.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    if: github.ref == 'refs/heads/kairos-recovery-20261223'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 14718c57aae0f145930d0d90b9bbf367d20b8454
+          persist-credentials: false
+      - name: Prepare isolated recovery
+        run: |
+          umask 077
+          mkdir -p data
+          python -m pip install --only-binary=:all: cryptography==51.0.1
+          cat > pi.crt <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUIe8xhJmqldu30Kw2ZAc2fqn5liYwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPS0FJUk9TLXJlY292ZXJ5MB4XDTI2MTIyMzEzNDQzOFoX
+          DTI3MDEyMjEzNDQzOFowGjEYMBYGA1UEAwwPS0FJUk9TLXJlY292ZXJ5MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAygb1twQWUvr7wpsQtN6li8fSTk1w
+          L5jEubcbmpaEdZO4ivmKvnEtMh5lAgKCthoTElY/4Kp1Y5Z2m0tsbJ0FW5Pnq9TN
+          XosmFHASbQ87wCeocxVes3++mjuntcOpqGJKsV1LrkIVzlJVx5JqEcSLNmWdhSsI
+          Xfl7OXoHlAHg5LfO47PGOpuZYTDfNiiLLKg3iGVNW9Xvxxp/SDojlzigHeg6KhaT
+          nDOmqe4c+wblga0y9bY7MY06HfP/q+7EmG8nQ5JGmldtDjjkGgP8UtaVyg58noo+
+          /HIIBtGp+RC2jxNseIr9sbxMbk7klKd7/mpdsUnt2syACH/gb7d7nYhrSUt4GM5l
+          L2Y0a/si3ELGCw7o+Izu3VrY6u/c0puYwYp1yvLVS9JYCUnpvizkvr5prsh5ScfN
+          tj2BK7axBxJF2SvWjtpXTiAk7HVTzdo/yr5NJCNpSyyxbiU5Kn0obPh8/oG0nmUK
+          t53PHqlbLmH03SH6lGzOdpU1T92hbQEz4zPHAgMBAAGjUzBRMB0GA1UdDgQWBBQN
+          P7UD6ETjs19iQHhuUKo49eUM/TAfBgNVHSMEGDAWgBQNP7UD6ETjs19iQHhuUKo4
+          9eUM/TAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQBUxSNz1iAZ
+          04iqtGeo9+TUd+YF85XfBPC8XiMJ24E+xQYr1pzo6JHPWHPT5moNlJVNJyEHcRUn
+          kQPONvfzA0fuJUpj2z5jTD89SYNm4DrTAHxqryEPDxmfInkCY5w3JSZwUyFAwZUq
+          SpAhBt5FxxM5R8a9pNWiKFXi0+T92XDAdAPAcUJutjm+LaY6Xcxxq9yQPfxmB6D4
+          U1wA10zwB/Ld/dRGK/A+Vycz0pe+6XzTs3MSsQAUKDn8c3us1q5DAEfCrz/Ey1Cx
+          G34l0JG9fZ8nEQ+ojhzGPkC43rJSyIr4hL0sYJbnqlatmIU2DpSOdSTn3cEcfXok
+          xvrm2ZmDUAWTQYZTmnSTGPiv/ZxbukmlXhB/ztEY9e27/bIMET2B9cYmk92Q5Sfp
+          0wYVMQ8C/ycTYKc0dtAKmkQtaDeaWi7BezxTekCU5WD8FkpG4fLK86Xmck38/D0/
+          vhUV+4gL5y3HrGja4RaP/SaXhhmy8j1EFMvaaUg0UnxbU2WCRG3566k=
+          -----END CERTIFICATE-----
+          CERT
+          openssl x509 -in pi.crt -noout -checkend 3600
+          openssl x509 -in pi.crt -noout -fingerprint -sha256 | grep -F 'C4:79:31:E8:B5:29:76:83:AE:5E:F7:53:86:8D:28:42:2E:19:E9:70:C0:C7:6A:EB:B6:29:26:FC:E3:42:81:83'
+      - name: Restore only the verified current generation
+        env:
+          PUENTE_SITE_TOKEN: ${{ secrets.PUENTE_SITE_TOKEN }}
+        run: |
+          umask 077
+          ulimit -c 0
+          python - <<'PY'
+          import hashlib,sys
+          from pathlib import Path
+          from src import operations as op
+          try:
+              meta=op.read('backup')[0]['current']
+              path=Path('data/prices.db').resolve()
+              path.write_bytes(op.fetch_copy(meta))
+              if not 0 < op.valid(path) == meta['records']:
+                  raise ValueError()
+              print('Verified SHA256',hashlib.sha256(path.read_bytes()).hexdigest())
+          except Exception:
+              sys.exit('Recovery failed')
+          PY
+      - name: Encrypt for the Raspberry
+        run: |
+          umask 077
+          openssl cms -encrypt -binary -aes-256-gcm -in data/prices.db -outform DER -out history.cms -recip pi.crt -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          sha256sum history.cms
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kairos-encrypted-history
+          path: history.cms
+          if-no-files-found: error
+          retention-days: 1
