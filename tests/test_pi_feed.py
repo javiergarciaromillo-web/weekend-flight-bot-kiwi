@@ -67,3 +67,30 @@ class TestExchange(TestCase):
             feed.fill(self.today,p,s,d,c,[],{})
             b.assert_not_called()
             req.assert_not_called()
+
+    def test_summary_separates_failed_attempt_from_success(self):
+        d,c={},{}
+        feed.extract(self.today,[self.pair],{},self.data(),d,c)
+        k=('AMS','BCN',self.pair[0])
+        c[k]['fallback_attempted']=True
+        totals=feed.summary(d,c)['total']
+        self.assertEqual((totals['legs'],totals['serp_attempts'],totals['pending']),(4,1,1))
+        self.assertEqual((totals['google_ok'],totals['google_filtered']),(2,1))
+        d[k]='ok'
+        c[k]['provider']='SerpApi'
+        totals=feed.summary(d,c)['total']
+        self.assertEqual((totals['serp_ok'],totals['pending'],totals['google_ok']),(1,0,2))
+
+    def test_amsterdam_completion(self):
+        data=self.data()
+        data['2027-02-04|RTM|BCN']=['Error de Google',[]]
+        data['2027-02-07|BCN|RTM']=['Error de Google',[]]
+        d,c={},{}
+        p,s=feed.extract(self.today,[self.pair],{},data,d,c)
+        with patch.dict('os.environ',{'SERPAPI_KEY':'fixture','KAIROS_REPLAY':'0'}), patch.object(feed,'Batch') as B, patch.object(feed.serp,'request') as req:
+            B.return_value.q={}
+            req.side_effect=[dict(plan_renewal_date='2027-01-10',plan_monthly_price=0,searches_per_month=250,plan_searches_left=180),RuntimeError('outage')]
+            feed.fill(self.today,p,s,d,c,[],{})
+            self.assertEqual(req.call_args.kwargs['departure_id'],'AMS')
+            self.assertEqual(feed.summary(d,c)['total']['serp_attempts'],1)
+            B.return_value.debit.assert_called_once()

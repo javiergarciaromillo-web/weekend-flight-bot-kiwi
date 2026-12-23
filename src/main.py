@@ -59,6 +59,11 @@ def main() -> None:
     else:
         pairs = sorted(set(baseline_pairs + joined_pairs(baseline_pairs)))
         rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
+    breakdown={}
+    if hybrid:
+        from src.pi_feed import summary
+        breakdown=summary(diagnostics,query_coverage)
+        print('KAIROS_COVERAGE',run_date,json.dumps(breakdown,sort_keys=True))
     followup = plan_independent_checks(run_date, pairs, diagnostics, family_plan)
 
     # Save and report only the final observations after all recovery attempts.
@@ -119,6 +124,7 @@ def main() -> None:
     (report_dir / 'report.json').write_text(json.dumps({
         'schema_version': 3, 'provider': ('Google Flights + SerpApi' if hybrid else 'SerpApi'),
         'run_date': run_date,
+        'coverage_summary': breakdown,
         'pairs': pairs,
         'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},
         'monitoring_days': HORIZON_DAYS,

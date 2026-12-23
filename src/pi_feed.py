@@ -97,12 +97,28 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
         limit=min(batch.q['limit'],serp.budget(account,day))
     else:limit=len(gaps)
     priorities=set(serp.choose(day,pairs,plan,history,7))
-    def rank(k):
-        o,d,t=k
-        related=[p for p in pairs if p[int(o=='BCN')]==t]
-        return (not any(p in priorities for p in related),not any(
-            seen.get(('BCN',x,b) if d=='BCN' else (x,'BCN',a)) for a,b in related for x in ('AMS','RTM')),t,o,d)
-    for k in sorted(gaps,key=rank)[:limit]:
+    def ordered():
+        # Re-evaluate after each response so a newly found flight can unlock its return.
+        remaining=set(gaps)
+        def rank(k):
+            o,d,t=k
+            inbound=o=='BCN'
+            related=[p for p in pairs if p[int(inbound)]==t]
+            def score(p):
+                a,b=p
+                opposite=[('BCN',x,b) if not inbound else (x,'BCN',a) for x in ('AMS','RTM')]
+                available=any(seen.get(x) for x in opposite)
+                possible=available or any(x in remaining for x in opposite)
+                same=[(x,'BCN',a) if not inbound else ('BCN',x,b) for x in ('AMS','RTM')]
+                needed=not any(seen.get(x) for x in same)
+                return (not possible,p not in priorities,not needed,not available,
+                        'AMS' not in k,a,b,t,o,d)
+            return min(map(score,related))
+        for _ in range(min(limit,len(remaining))):
+            k=min(remaining,key=rank)
+            remaining.remove(k)
+            yield k
+    for k in ordered():
         o,d,t=k
         key=f'pi-{o}-{d}-{t}'
         detail,stat={},{}
@@ -111,6 +127,7 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
             rows=batch.restore(key,stat,detail)
         else:
             batch.debit('normal')
+            coverage[k]['fallback_attempted']=True
             try:
                 payload=serp.request('/search.json',engine='google_flights',departure_id=o,arrival_id=d,
                     outbound_date=str(t),type=2,stops=1,currency='EUR',hl='en',gl='es')
@@ -120,7 +137,9 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
                 break
             detail[k].update(attempts=2,result_reason='single_route_fallback')
             batch.save(key,rows,{k:stat[k]},{k:detail[k]})
+        coverage[k]['fallback_attempted']=True
         if stat.get(k) in COMPLETE_QUERY_STATUSES:
+            detail[k]['fallback_attempted']=True
             seen[k]=rows
             diag[k]=stat[k]
             coverage[k]=detail[k]
@@ -139,3 +158,20 @@ def collect(today,base,plan,history,diagnostics,coverage):
             for k in ((x,'BCN',a),('BCN',x,b)):
                 rows.extend(_bind_leg(seen[k],a,b))
     return pairs,rows
+
+def summary(diag,coverage):
+    """Count each origin/destination/day once. Do not log dates or personal data."""
+    result={}
+    for k,status in diag.items():
+        route='-'.join(k[:2])
+        for name in ('total',route):
+            c=result.setdefault(name,dict(legs=0,google_ok=0,google_filtered=0,
+                serp_ok=0,serp_filtered=0,serp_attempts=0,pending=0))
+            c['legs']+=1
+            c['serp_attempts']+=int(bool(coverage[k].get('fallback_attempted')))
+            if status not in COMPLETE_QUERY_STATUSES:
+                c['pending']+=1
+            else:
+                source='serp' if coverage[k]['provider']=='SerpApi' else 'google'
+                c[source+('_ok' if status=='ok' else '_filtered')]+=1
+    return result
