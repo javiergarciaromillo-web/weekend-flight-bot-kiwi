@@ -18,6 +18,7 @@ jobs:
       - name: Prepare isolated recovery
         run: |
           umask 077
+          test -f src/operations.py
           mkdir -p data
           python -m pip install --only-binary=:all: cryptography==51.0.1
           cat > pi.crt <<'CERT'
