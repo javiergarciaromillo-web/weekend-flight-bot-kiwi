@@ -1,0 +1,69 @@
+from datetime import date
+from unittest import TestCase
+from unittest.mock import patch,MagicMock
+from src import pi_feed as feed
+
+class TestExchange(TestCase):
+    today=date(2026,12,23)
+    pair=(date(2027,2,4),date(2027,2,7))
+    def data(self):
+        return {'2027-02-04|AMS|BCN':['Lectura parcial',[[81,'KLM','17:20','19:30',True]]],
+                '2027-02-04|RTM|BCN':['Con opciones',[[98,'Transavia','17:00','19:00',True]]*2],
+                '2027-02-07|BCN|RTM':['Fuera de horario',[[94,'Transavia','14:35','16:50',False]]],
+                '2027-02-07|BCN|AMS':['Con opciones',[[100,'KLM','17:10','19:40',True]]]}
+    def test_only_failed(self):
+        diag,detail={},{}
+        pairs,seen=feed.extract(self.today,[self.pair],{},self.data(),diag,detail)
+        self.assertEqual(len(seen),4)
+        self.assertEqual(sum(map(len,seen.values())),2)
+        with patch.dict('os.environ',{'SERPAPI_KEY':'dummy','KAIROS_REPLAY':'0'}), patch.object(feed,'Batch') as B, patch.object(feed.serp,'request') as req:
+            B.return_value.q={}
+            req.side_effect=[dict(plan_renewal_date='2027-01-10',plan_monthly_price=0,searches_per_month=250,plan_searches_left=180),
+                dict(search_metadata={'status':'Success'},best_flights=[dict(price=112,flights=[dict(flight_number='KL 11',departure_airport=dict(id='AMS',time='2027-02-04 18:00'),arrival_airport=dict(id='BCN',time='2027-02-04 20:10'))])])]
+            feed.fill(self.today,pairs,seen,diag,detail,[],{})
+            self.assertEqual(req.call_count,2)
+            self.assertEqual(req.call_args.kwargs['departure_id'],'AMS')
+            self.assertEqual(req.call_args.kwargs['arrival_id'],'BCN')
+            B.return_value.debit.assert_called_once()
+            self.assertEqual(seen['AMS','BCN',self.pair[0]][0]['price'],112)
+            self.assertEqual(diag['BCN','RTM',self.pair[1]],'filtered_empty')
+            feed.fill(self.today,pairs,seen,diag,detail,[],{})
+            self.assertEqual(req.call_count,2)
+    def test_covered(self):
+        d={}
+        self.assertEqual(feed.extract(self.today,[self.pair],{'weekends':{'2027-02-06':'covered'}},self.data(),d,{}),([],{}))
+        self.assertFalse(d)
+    def test_replay_no_charge(self):
+        d,c={},{}
+        p,s=feed.extract(self.today,[self.pair],{},self.data(),d,c)
+        with patch.dict('os.environ',{'KAIROS_REPLAY':'1'}), patch.object(feed,'Batch') as B, patch.object(feed.serp,'request') as req:
+            feed.fill(self.today,p,s,d,c,[],{})
+            B.return_value.debit.assert_not_called()
+            req.assert_not_called()
+    def test_stale(self):
+        with self.assertRaises(ValueError):feed.unpack(self.today,dict(tag=feed.TAG,day='2026-12-22'))
+    def test_idempotent(self):
+        with patch.dict('os.environ',{'PUENTE_SITE_TOKEN':'fixture'}), patch.object(feed.ops,'local_day',return_value=self.today),patch.object(feed.ops,'read') as r,patch.object(feed.ops,'write') as w:
+            state=[None,0]
+            r.side_effect=lambda slot:tuple(state)
+            w.side_effect=lambda slot,x,v:state.__setitem__(slice(None),[x,v+1])
+            feed.publish(self.today,self.data())
+            feed.publish(self.today,self.data())
+            w.assert_called_once()
+
+    def test_fill_spare_slots(self):
+        from src.pi_plan import select
+        from src.family import load_plan
+        result=select(self.today,[self.pair],load_plan(),[])
+        self.assertIn(self.pair,result)
+        self.assertEqual(len({(i,d) for p in result for i,d in enumerate(p)}),74)
+
+    def test_no_query_on_filtered(self):
+        data=self.data()
+        data['2027-02-04|AMS|BCN']=['Fuera de horario',[[88,'KLM','11:30','13:30',False]]]
+        d,c={},{}
+        p,s=feed.extract(self.today,[self.pair],{},data,d,c)
+        with patch.object(feed,'Batch') as b,patch.object(feed.serp,'request') as req:
+            feed.fill(self.today,p,s,d,c,[],{})
+            b.assert_not_called()
+            req.assert_not_called()

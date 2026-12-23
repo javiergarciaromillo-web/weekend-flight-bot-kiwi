@@ -24,7 +24,7 @@ from src.store import get_leg_learning_history
 
 
 def main() -> None:
-    if GOOGLE_COLLECTION_PAUSED and not (os.environ.get('SERPAPI_KEY') or os.getenv('KAIROS_REPLAY')):
+    if GOOGLE_COLLECTION_PAUSED and not (os.getenv('KAIROS_PI')=='1' or os.environ.get('SERPAPI_KEY') or os.getenv('KAIROS_REPLAY')):
         print("[NOTICE] KAIROS fare collection paused; no report was produced or sent.")
         return
 
@@ -41,17 +41,21 @@ def main() -> None:
     baseline_pairs, visible_saturdays, daily_saturdays, sampled_saturdays = monitoring_plan(
         run_date, planning_start, family_plan=family_plan,
     )
-    from src.serp_provider import collect
+    hybrid = os.getenv('KAIROS_PI')=='1'
+    if hybrid:
+        from src.pi_feed import collect
+    else:
+        from src.serp_provider import collect
     from src.family import weekend_of
     from src.booking_feedback import weekend_active
     diagnostics, query_coverage = {}, {}
-    if os.environ.get('SERPAPI_KEY') or os.getenv('KAIROS_REPLAY'):
+    if hybrid or os.environ.get('SERPAPI_KEY') or os.getenv('KAIROS_REPLAY'):
         pairs, rows = collect(run_date, baseline_pairs, family_plan,
                               get_market_learning_history(run_date), diagnostics, query_coverage)
         baseline_pairs = pairs
         visible_saturdays = [d for d in visible_saturdays if weekend_active(family_plan,d)]
         sampled_saturdays = sorted({weekend_of(a) for a,b in pairs})
-        daily_saturdays = sampled_saturdays
+        if not hybrid: daily_saturdays = sampled_saturdays
     else:
         pairs = sorted(set(baseline_pairs + joined_pairs(baseline_pairs)))
         rows = search_google_flights(pairs, diagnostics=diagnostics, coverage=query_coverage)
@@ -84,7 +88,7 @@ def main() -> None:
             coverage_complete=trip_coverage_complete(outbound, inbound, diagnostics),
         )
 
-    save_sampled_weekends(run_date, rows, baseline_pairs, daily_saturdays=daily_saturdays)
+    save_sampled_weekends(run_date, rows, [p for p in baseline_pairs if not hybrid or trip_coverage_complete(*p, diagnostics)], daily_saturdays=daily_saturdays)
     save_flight_observations(run_date, rows, diagnostics)
     decisions = record_booking_decisions(run_date, rows, pairs, diagnostics)
 
@@ -113,7 +117,7 @@ def main() -> None:
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / 'report.html').write_text(html, encoding='utf-8')
     (report_dir / 'report.json').write_text(json.dumps({
-        'schema_version': 3, 'provider': 'SerpApi',
+        'schema_version': 3, 'provider': ('Google Flights + SerpApi' if hybrid else 'SerpApi'),
         'run_date': run_date,
         'pairs': pairs,
         'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},

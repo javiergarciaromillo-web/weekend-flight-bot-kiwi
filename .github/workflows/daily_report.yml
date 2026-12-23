@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Send another report even if today's email was already sent"
+        description: "Compatibility only. Daily delivery guards always apply."
         type: boolean
         default: false
   schedule:
@@ -37,7 +37,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          FORCE_REPORT: ${{ inputs.force || false }}
+          FORCE_REPORT: "false"
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
         shell: bash
@@ -140,6 +140,7 @@ jobs:
           REUSE: ${{ steps.snapshot.outputs.cache-hit }}
           DAY: ${{ steps.day.outputs.date }}
           PYTHONUNBUFFERED: "1"
+          KAIROS_PI: "1"
         run: |
           export KAIROS_PRIVATE_EMAIL_PATH="$RUNNER_TEMP/kairos-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           test "$(TZ=Europe/Amsterdam date +%F)" = "$DAY"

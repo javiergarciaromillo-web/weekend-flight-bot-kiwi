@@ -1,0 +1,141 @@
+"""Private daily exchange. Backup banks use at most indices 0..998 (operations.database)."""
+from datetime import date
+import json, os, re, zlib
+from src import operations as ops
+from src import serp_provider as serp
+from src.quota import Batch,reconcile
+from src.decisions import FILTER_VERSION
+from src.pi_plan import candidates
+from src.booking_feedback import trip_active
+from src.planner import allowed_pair
+from src.scrapers.google_flights_ui import _departure_ok,_bind_leg
+from src.store import COMPLETE_QUERY_STATUSES
+
+SLOT='chunk-0-999'
+TAG='kairos-pi-v1'
+FAILED={'Error de Google','Error de carga','Lectura parcial','Sin verificar','Interrumpido','Detenido'}
+GOOD={'Con opciones','Fuera de horario'}
+def publish(day,data,eligible=None):
+    if day!=ops.local_day() or not 0<len(data)<=148: raise ValueError('Invalid batch')
+    payload=dict(tag=TAG,day=str(day),filters=FILTER_VERSION,data=data)
+    raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
+    existing,version=ops.read(SLOT)
+    if existing is not None:
+        if not isinstance(existing,dict) or existing.get('tag')!=TAG: raise ValueError('Slot occupied')
+        if existing['day']>str(day): raise ValueError('Newer day')
+        if existing['day']==str(day):
+            old=unpack(day,existing)
+            if old==data:return
+            if not old.keys()<=data.keys():
+                if eligible is None or set(data)!=eligible or (old.keys()-data.keys()) & eligible:
+                    raise ValueError('Cannot drop active observations')
+    sealed=ops.cipher().encrypt(zlib.compress(raw)).decode()
+    ops.write(SLOT,dict(tag=TAG,day=str(day),blob=sealed),version)
+    if retrieve(day)!=data: raise RuntimeError('Readback failed')
+
+def unpack(day,x):
+    if x['tag']!=TAG or x['day']!=str(day):raise ValueError('No fresh Pi observations')
+    obj=json.loads(zlib.decompress(ops.cipher().decrypt(x['blob'].encode())))
+    if (obj['tag'],obj['day'],obj['filters'])!=(TAG,str(day),FILTER_VERSION):raise ValueError('Wrong generation')
+    if not isinstance(obj['data'],dict) or not 0<len(obj['data'])<=148:raise ValueError('Invalid data')
+    return obj['data']
+
+def retrieve(day):
+    x,_=ops.read(SLOT)
+    if not x: raise RuntimeError('No Pi snapshot')
+    return unpack(day,x)
+
+def extract(day,base,plan,data,diag,coverage):
+    pairs=sorted(candidates(day,base,plan))
+    def legs(p):
+        a,b=p
+        return [(x,'BCN',a) for x in ('AMS','RTM')]+[('BCN',x,b) for x in ('AMS','RTM')]
+    seen={}
+    for o,d,dt in sorted({k for p in pairs for k in legs(p)}):
+        item=data.get(f'{dt}|{o}|{d}')
+        if not item: continue
+        state,offers=item
+        k=(o,d,dt)
+        if state not in FAILED|GOOD: raise ValueError('Invalid observation')
+        seen[k]=[]
+        diag[k]='failed'
+        coverage[k]=dict(provider='Google Flights',attempts=1,matched_count=0,failure_reason='search_error')
+        if state in FAILED or not offers: continue
+        kind='outbound' if d=='BCN' else 'inbound'
+        flights={}
+        for price,line,t,u,_ in offers:
+            if (line not in ('KLM','Vueling','Transavia') or (line=='KLM' and 'AMS' not in k)
+                or type(price) not in (int,float) or not 0<price<=2000 or not t<u
+                or not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',h) for h in (t,u))):
+                raise ValueError('Invalid fare')
+            if not _departure_ok(dt,t,kind,u):continue
+            if (line,t,u) in flights and flights[line,t,u]['price']<=price:continue
+            flights[line,t,u]=dict(origin=o,destination=d,leg_date=dt,leg_type=kind,airline=line,
+                outbound_departure=t,outbound_arrival=u,inbound_departure='N/A',inbound_arrival='N/A',
+                outbound_flight_no='',inbound_flight_no='',price=price,
+                source_url=serp._build_google_flights_url(o,d,str(dt)),raw_text='',page_title='Google Flights')
+        seen[k]=list(flights.values())
+        diag[k]='ok' if flights else 'filtered_empty'
+        coverage[k]=dict(provider='Google Flights',attempts=1,matched_count=len(flights),
+                         rejections={'schedule':len(offers)-len(flights)})
+    pairs=[p for p in pairs if all(k in seen for k in legs(p))]
+    keep={k for p in pairs for k in legs(p)}
+    for k in set(seen)-keep:
+        del diag[k],coverage[k],seen[k]
+    return pairs,seen
+
+def fill(day,pairs,seen,diag,coverage,history,plan):
+    gaps={k for k in seen if diag[k]=='failed'}
+    if not gaps:return
+    replay=os.getenv('KAIROS_REPLAY')=='1'
+    if not replay and not os.getenv('SERPAPI_KEY'):return
+    batch=Batch(day,replay)
+    batch.pairs=pairs
+    if not replay:
+        account=serp.request('/account.json')
+        batch.q=reconcile(batch.q,account,day)
+        limit=min(batch.q['limit'],serp.budget(account,day))
+    else:limit=len(gaps)
+    priorities=set(serp.choose(day,pairs,plan,history,7))
+    def rank(k):
+        o,d,t=k
+        related=[p for p in pairs if p[int(o=='BCN')]==t]
+        return (not any(p in priorities for p in related),not any(
+            seen.get(('BCN',x,b) if d=='BCN' else (x,'BCN',a)) for a,b in related for x in ('AMS','RTM')),t,o,d)
+    for k in sorted(gaps,key=rank)[:limit]:
+        o,d,t=k
+        key=f'pi-{o}-{d}-{t}'
+        detail,stat={},{}
+        if replay:
+            if key not in batch.items:continue
+            rows=batch.restore(key,stat,detail)
+        else:
+            batch.debit('normal')
+            try:
+                payload=serp.request('/search.json',engine='google_flights',departure_id=o,arrival_id=d,
+                    outbound_date=str(t),type=2,stops=1,currency='EUR',hl='en',gl='es')
+                rows=serp.decode(payload,t,d=='BCN',stat,detail)
+                rows=[r for r in rows if (r['origin'],r['destination'],r['leg_date'])==k]
+            except (RuntimeError,ValueError,TypeError,KeyError,OSError):
+                break
+            detail[k].update(attempts=2,result_reason='single_route_fallback')
+            batch.save(key,rows,{k:stat[k]},{k:detail[k]})
+        if stat.get(k) in COMPLETE_QUERY_STATUSES:
+            seen[k]=rows
+            diag[k]=stat[k]
+            coverage[k]=detail[k]
+
+def collect(today,base,plan,history,diagnostics,coverage):
+    data=retrieve(today)
+    pairs,seen=extract(today,base,plan,data,diagnostics,coverage)
+    if not pairs: raise RuntimeError('No eligible Pi pairs')
+    try:
+        fill(today,pairs,seen,diagnostics,coverage,history,plan)
+    except (RuntimeError,ValueError,KeyError,TypeError,OSError):
+        print('[WARN] Secondary source unavailable. No additional quota will be attempted.')
+    rows=[]
+    for a,b in pairs:
+        for x in ('AMS','RTM'):
+            for k in ((x,'BCN',a),('BCN',x,b)):
+                rows.extend(_bind_leg(seen[k],a,b))
+    return pairs,rows
