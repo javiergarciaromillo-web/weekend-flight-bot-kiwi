@@ -195,7 +195,7 @@ def decode(payload, day, outbound, diagnostics, coverage):
     return list(rows.values())
 
 
-def collect(today, candidates, plan, history, diagnostics, coverage):
+def collect(today, candidates, plan, history, diagnostics, coverage, *, emergency=False):
     from src.quota import Batch, reconcile
     replay = os.getenv('KAIROS_REPLAY')=='1'
     batch = Batch(today,replay)
@@ -206,9 +206,12 @@ def collect(today, candidates, plan, history, diagnostics, coverage):
         account = request('/account.json')
         q = batch.q = reconcile(batch.q,account,today)
         cap = min(q['limit'],budget(account,today))
-        audit = today.weekday()==2 and cap>=5
+        audit = not emergency and today.weekday()==2 and cap>=5
         pairs = choose(today,candidates,plan,history,cap-int(audit),quota=q)
         batch.pairs = pairs
+    if emergency:
+        pairs=[p for p in pairs if p in candidates]
+        batch.pairs=pairs
     cache = {}
     recent = defaultdict(list)
     for r in history:
@@ -247,7 +250,7 @@ def collect(today, candidates, plan, history, diagnostics, coverage):
                 raise
             print('[WARN] Provider interrupted. Rebuilding with completed observations only.')
             os.environ['KAIROS_REPLAY']='1'
-            return collect(today,candidates,plan,history,diagnostics,coverage)
+            return collect(today,candidates,plan,history,diagnostics,coverage,emergency=emergency)
         batch.save(key,rows,d,c)
         cache[i,day] = rows
         diagnostics.update(d)
@@ -272,7 +275,7 @@ def collect(today, candidates, plan, history, diagnostics, coverage):
             q['comparison'] = f'{today} · sin verificar'
         from src.operations import write
         write('ledger',q,batch.version)
-    elif not replay and q['count'] < cap:
+    elif not emergency and not replay and q['count'] < cap:
         try:
             from src.calendar_probe import probe
             probe(batch, cap, request)

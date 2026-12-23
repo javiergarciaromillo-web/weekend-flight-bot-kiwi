@@ -13,7 +13,7 @@ from src.store import COMPLETE_QUERY_STATUSES
 
 SLOT='chunk-0-999'
 TAG='kairos-pi-v1'
-FAILED={'Error de Google','Error de carga','Lectura parcial','Sin verificar','Interrumpido','Detenido'}
+FAILED={'Proveedor detenido','Error de Google','Error de carga','Lectura parcial','Sin verificar','Interrumpido','Detenido'}
 GOOD={'Con opciones','Fuera de horario'}
 def publish(day,data,eligible=None):
     if day!=ops.local_day() or not 0<len(data)<=148: raise ValueError('Invalid batch')
@@ -146,6 +146,13 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
 
 def collect(today,base,plan,history,diagnostics,coverage):
     data=retrieve(today)
+    if data and all(item==['Proveedor detenido',[]] for item in data.values()):
+        blocked,unused=extract(today,base,plan,data,{}, {})
+        if not blocked:raise RuntimeError('No eligible blocked pairs')
+        selected,rows=serp.collect(today,blocked,plan,history,diagnostics,coverage,emergency=True)
+        for k in diagnostics:
+            coverage.setdefault(k,dict(provider='SerpApi',attempts=0))['primary_stopped']=True
+        return selected,rows
     pairs,seen=extract(today,base,plan,data,diagnostics,coverage)
     if not pairs: raise RuntimeError('No eligible Pi pairs')
     try:
@@ -174,4 +181,8 @@ def summary(diag,coverage):
             else:
                 source='serp' if coverage[k]['provider']=='SerpApi' else 'google'
                 c[source+('_ok' if status=='ok' else '_filtered')]+=1
+    if any(v.get('primary_stopped') for v in coverage.values()):
+        result['total']['primary_stopped']=True
+        result['total']['serp_attempts']=len({(a=='BCN',t) for (a,b,t),v in coverage.items()
+                                              if v.get('attempts',0)>0})
     return result

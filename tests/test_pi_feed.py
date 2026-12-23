@@ -94,3 +94,14 @@ class TestExchange(TestCase):
             self.assertEqual(req.call_args.kwargs['departure_id'],'AMS')
             self.assertEqual(feed.summary(d,c)['total']['serp_attempts'],1)
             B.return_value.debit.assert_called_once()
+
+    def test_explicit_stop_uses_only_selected_dates(self):
+        stopped={k:['Proveedor detenido',[]] for k in self.data()}
+        d,c={},{}
+        with patch.object(feed,'retrieve',return_value=stopped),patch.object(feed.serp,'collect',return_value=([self.pair],[])) as fallback:
+            feed.collect(self.today,[self.pair],{},[],d,c)
+            self.assertEqual(fallback.call_args.args[1],[self.pair])
+            self.assertTrue(fallback.call_args.kwargs['emergency'])
+        with patch.object(feed,'retrieve',side_effect=RuntimeError('stale')),patch.object(feed.serp,'collect') as fallback:
+            with self.assertRaises(RuntimeError):feed.collect(self.today,[self.pair],{},[],{}, {})
+            fallback.assert_not_called()

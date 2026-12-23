@@ -105,6 +105,9 @@ def main() -> None:
                              horizon_tracking=radar, daily_saturdays=daily_saturdays,
                              market_history=market_history, query_coverage=query_coverage)
 
+    if breakdown.get('total',{}).get('primary_stopped'):
+        notice='<p>Google Flights en pausa. Cobertura limitada al respaldo de SerpApi.</p>'
+        html=html.replace('</h1>','</h1>'+notice,1)
     if followup:
         note = (f"<p>Quedan {len(followup)} trayectos prioritarios pendientes de contraste "
                 "independiente; la cola no implica verificación ni ausencia de vuelos.</p>")
@@ -122,7 +125,7 @@ def main() -> None:
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / 'report.html').write_text(html, encoding='utf-8')
     (report_dir / 'report.json').write_text(json.dumps({
-        'schema_version': 3, 'provider': ('Google Flights + SerpApi' if hybrid else 'SerpApi'),
+        'schema_version': 3, 'provider': ('Google Flights + SerpApi' if hybrid and not breakdown.get('total',{}).get('primary_stopped') else 'SerpApi'),
         'run_date': run_date,
         'coverage_summary': breakdown,
         'pairs': pairs,
