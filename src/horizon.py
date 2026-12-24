@@ -13,7 +13,30 @@ from src.planner import generate_weekend_pairs
 from src.travel_plan import confirmed_no_flight
 
 
+# Keep all visible dates and history. Only the inner window may use quota.
 HORIZON_DAYS = 365
+OPERATIONAL_DAYS = 320
+
+
+def operational(day, travel):
+    return 0 <= (travel - day).days <= OPERATIONAL_DAYS
+
+
+def horizon_counts(day, diagnostics):
+    from src.store import COMPLETE_QUERY_STATUSES
+    result = {}
+    for (_, _, travel), status in diagnostics.items():
+        lead = (travel - day).days
+        band = ('operational' if operational(day, travel) else
+                'exploration' if OPERATIONAL_DAYS < lead <= HORIZON_DAYS else 'outside')
+        row = result.setdefault(band, {'legs': 0, 'priced': 0, 'filtered': 0, 'pending': 0})
+        row['legs'] += 1
+        field = ('pending' if status not in COMPLETE_QUERY_STATUSES else
+                 'priced' if status == 'ok' else 'filtered')
+        row[field] += 1
+    return result
+
+
 DAILY_WEEKS = 8
 TWICE_WEEKLY_UNTIL_WEEKS = 20
 

@@ -103,6 +103,10 @@ def probe(batch, cap, api):
     if index >= len(STEPS) or state['last'] >= str(batch.today):
         return
     origin, days = STEPS[index]
+    from src.horizon import OPERATIONAL_DAYS
+    days = min(days, (batch.today - START).days + OPERATIONAL_DAYS + 1)
+    if days <= 0:
+        return
     state['last'] = str(batch.today)
     label = f'{origin} {days}d'
     state['results'].append(label + ' sin verificar')

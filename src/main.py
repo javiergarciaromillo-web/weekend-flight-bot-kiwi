@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from src.horizon import HORIZON_DAYS, monitoring_plan
+from src.horizon import HORIZON_DAYS, OPERATIONAL_DAYS, horizon_counts, monitoring_plan
 from src.scrapers.google_flights_ui import GOOGLE_COLLECTION_PAUSED, search_google_flights
 from src.report import build_html_report
 from src.emailer import send_email_html
@@ -128,6 +128,8 @@ def main() -> None:
         'schema_version': 3, 'provider': ('Google Flights + SerpApi' if hybrid and not breakdown.get('total',{}).get('primary_stopped') else 'SerpApi'),
         'run_date': run_date,
         'coverage_summary': breakdown,
+        'operational_days': OPERATIONAL_DAYS,
+        'coverage_by_horizon': horizon_counts(run_date, diagnostics),
         'pairs': pairs,
         'family_plan': {k: v for k, v in family_plan.items() if k not in ('confirmed_bookings', 'partial_weekends')},
         'monitoring_days': HORIZON_DAYS,

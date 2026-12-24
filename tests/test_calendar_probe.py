@@ -42,7 +42,7 @@ class CalendarProbe(TestCase):
     def test_four_debits_including_timeout(self):
         def api(path, **kw):
             self.assertEqual(self.b.q['count'], 7)
-            if kw['date_range_end'] == str(START + timedelta(days=299)):
+            if kw['date_range_end'] == str(self.b.today + timedelta(days=320)):
                 raise RuntimeError('timeout')
             return response(path, **kw)
         spy = Mock(side_effect=api)
@@ -54,7 +54,7 @@ class CalendarProbe(TestCase):
             self.day.return_value = self.b.today
         self.assertEqual(spy.call_count, 4)
         self.assertEqual(self.b.q['left'], 26)
-        self.assertIn('300d sin verificar', self.b.q['comparison'])
+        self.assertIn('280d sin verificar', self.b.q['comparison'])
         self.assertIn('mínimos 2/2', self.b.q['comparison'])
         self.assertNotIn('AMS', self.b.q['calendar_trial'])
 

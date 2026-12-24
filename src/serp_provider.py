@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from src.booking_feedback import trip_active
 from src.family import weekend_of
 from src.holidays import HOLIDAYS
+from src.horizon import operational
 from src.scrapers.google_flights_ui import _build_google_flights_url, _departure_ok
 
 def request(path, **params):
@@ -49,7 +50,7 @@ def choose(today, pairs, plan, history, limit, quota=None):
             observations[pair].append((date.fromisoformat(str(row['run_date'])), row['price']))
     groups = defaultdict(list)
     for a,b in sorted(set(pairs)):
-        if a >= today and (b-a).days <= 8 and trip_active(plan,a,b):
+        if a >= today and operational(today,b) and (b-a).days <= 8 and trip_active(plan,a,b):
             groups[weekend_of(a)].append((a,b))
     def rank(pair):
         a,b = pair
@@ -197,10 +198,14 @@ def decode(payload, day, outbound, diagnostics, coverage):
 
 def collect(today, candidates, plan, history, diagnostics, coverage, *, emergency=False):
     from src.quota import Batch, reconcile
+    # Enforce the same limit for both grouped emergency and normal searches.
+    candidates = [(a, b) for a, b in candidates if today <= a < b and operational(today, b)]
+    if not candidates:
+        raise RuntimeError('No eligible journeys inside operational horizon')
     replay = os.getenv('KAIROS_REPLAY')=='1'
     batch = Batch(today,replay)
     if replay:
-        pairs = [p for p in batch.pairs if trip_active(plan,*p)]
+        pairs = [p for p in batch.pairs if operational(today,p[1]) and trip_active(plan,*p)]
         audit = False
     else:
         account = request('/account.json')

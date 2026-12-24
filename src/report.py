@@ -11,7 +11,7 @@ from src.budget import (REMOTE_WORK_DAYS, ANNUAL_LEAVE_DAYS, MAX_CONSECUTIVE_REM
                         annual_tt_outlook)
 from src.planner import allowed_pair, FILTER_HISTORY_START
 from src.priority_digest import render_priority_digest
-from src.horizon import HORIZON_DAYS
+from src.horizon import HORIZON_DAYS, OPERATIONAL_DAYS, horizon_counts
 from src.promotions import render_promotions
 from src.market_learning import comparable_price, booking_window_evidence, market_movement, provisional_window_evidence
 from src.booking_feedback import trip_active, weekend_active, render_partial_bookings
@@ -430,6 +430,16 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
             f'<p style="color:#64748b;margin:4px 0 18px">{_fmt_day(run_date)} · '
             f'{len(complete)}/{len(trips)} viajes con precio completo</p>'
             '')
+    if diagnostics:
+        bands = horizon_counts(run_date, diagnostics)
+        for key, label in [('operational', f'Operativa · hasta {OPERATIONAL_DAYS} días'),
+                           ('exploration', f'Exploración · {OPERATIONAL_DAYS+1}–{HORIZON_DAYS} días'),
+                           ('outside', 'Fuera del horizonte')]:
+            if key in bands:
+                c = bands[key]
+                html += (f'<p><b>{label}</b> · {c["legs"]-c["pending"]}/{c["legs"]} trayectos verificados'
+                         f' · {c["priced"]} con precio · {c["filtered"]} sin opción compatible'
+                         f' · {c["pending"]} pendientes</p>')
     coverage = build_coverage(trips, decisions, family_plan)
     eligible_trips = [t for t in trips if trip_active(family_plan, t['outbound'], t['inbound'])]
     partials = (family_plan or {}).get('partial_weekends', {})
@@ -589,7 +599,7 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
              'Cambio de precio = comparación con la última observación anterior. '
              'El mínimo solo se muestra a partir de 5 días con precio completo.<br>'
              'Vuelos directos de Vueling y Transavia; KLM también en las opciones habituales vía AMS. '
-             f'Vigilancia {HORIZON_DAYS} días: muestreo según reservas, antelación, festivos, histórico y cuota gratuita de SerpApi. '
+             f'Seguimiento operativo hasta {OPERATIONAL_DAYS} días y exploración hasta {HORIZON_DAYS} días sin SerpApi. '
              'Los precios del radar incluyen fecha y pueden no seguir disponibles.<br>'
              'Viajes habituales jueves/viernes a domingo/lunes, con extensiones por festivos NCIA. '
              'Ida del jueves laborable desde las 17:00; viernes laborable antes de las 08:00 '

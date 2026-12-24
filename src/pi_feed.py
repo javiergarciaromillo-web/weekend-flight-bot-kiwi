@@ -6,6 +6,7 @@ from src import serp_provider as serp
 from src.quota import Batch,reconcile
 from src.decisions import FILTER_VERSION
 from src.pi_plan import candidates
+from src.horizon import operational
 from src.booking_feedback import trip_active
 from src.planner import allowed_pair
 from src.scrapers.google_flights_ui import _departure_ok,_bind_leg
@@ -85,7 +86,7 @@ def extract(day,base,plan,data,diag,coverage):
     return pairs,seen
 
 def fill(day,pairs,seen,diag,coverage,history,plan):
-    gaps={k for k in seen if diag[k]=='failed'}
+    gaps={k for k in seen if diag[k]=='failed' and operational(day,k[2])}
     if not gaps:return
     replay=os.getenv('KAIROS_REPLAY')=='1'
     if not replay and not os.getenv('SERPAPI_KEY'):return
