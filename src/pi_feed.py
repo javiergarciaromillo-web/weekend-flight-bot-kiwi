@@ -63,13 +63,16 @@ def extract(day,base,plan,data,diag,coverage):
         coverage[k]=dict(provider='Google Flights',attempts=1,matched_count=0,failure_reason='search_error')
         if state in FAILED or not offers: continue
         kind='outbound' if d=='BCN' else 'inbound'
+        exceptions=[]
         flights={}
         for price,line,t,u,_ in offers:
             if (line not in ('KLM','Vueling','Transavia') or (line=='KLM' and 'AMS' not in k)
                 or type(price) not in (int,float) or not 0<price<=2000 or not t<u
                 or not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',h) for h in (t,u))):
                 raise ValueError('Invalid fare')
-            if not _departure_ok(dt,t,kind,u):continue
+            if not _departure_ok(dt,t,kind,u):
+                if price<=30: exceptions.append((str(dt),o,d,line,t,u,price,False))
+                continue
             if (line,t,u) in flights and flights[line,t,u]['price']<=price:continue
             flights[line,t,u]=dict(origin=o,destination=d,leg_date=dt,leg_type=kind,airline=line,
                 outbound_departure=t,outbound_arrival=u,inbound_departure='N/A',inbound_arrival='N/A',
@@ -79,6 +82,7 @@ def extract(day,base,plan,data,diag,coverage):
         diag[k]='ok' if flights else 'filtered_empty'
         coverage[k]=dict(provider='Google Flights',attempts=1,matched_count=len(flights),
                          rejections={'schedule':len(offers)-len(flights)})
+        if exceptions: coverage[k]["_exception_quotes"]=exceptions
     pairs=[p for p in pairs if all(k in seen for k in legs(p))]
     keep={k for p in pairs for k in legs(p)}
     for k in set(seen)-keep:
@@ -112,8 +116,8 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
                 possible=available or any(x in remaining for x in opposite)
                 same=[(x,'BCN',a) if not inbound else ('BCN',x,b) for x in ('AMS','RTM')]
                 needed=not any(seen.get(x) for x in same)
-                return (not possible,p not in priorities,not needed,not available,
-                        'AMS' not in k,a,b,t,o,d)
+                return (not possible,not needed,not available,(a-day).days//14,
+                        p not in priorities,a,b,'AMS' not in k,t,o,d)
             return min(map(score,related))
         for _ in range(min(limit,len(remaining))):
             k=min(remaining,key=rank)
