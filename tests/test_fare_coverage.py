@@ -112,6 +112,7 @@ class FareCoverageTests(unittest.TestCase):
         self.assertEqual(queries["BCN", "AMS"]["failure_reason"], "no_parsed_flights")
         self.assertEqual(queries["BCN", "AMS"]["attempts"], 3)
         self.assertIn(29, {item["price"] for item in artifact["flights"]})
-        self.assertIn("sin resultados compatibles", html)
-        self.assertIn("horario: 1", html)
+        # Keep schedule-only exclusions in diagnostics, not the user-facing digest.
+        self.assertNotIn("sin resultados compatibles", html)
+        self.assertNotIn("horario: 1", html)
         self.assertIn("resultados interpretables", html)
