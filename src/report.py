@@ -438,7 +438,7 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
             if key in bands:
                 c = bands[key]
                 html += (f'<p><b>{label}</b> · {c["legs"]-c["pending"]}/{c["legs"]} trayectos verificados'
-                         f' · {c["priced"]} con precio · {c["filtered"]} sin opción compatible'
+                         f' · {c["priced"]} con precio'
                          f' · {c["pending"]} pendientes</p>')
     coverage = build_coverage(trips, decisions, family_plan)
     eligible_trips = [t for t in trips if trip_active(family_plan, t['outbound'], t['inbound'])]
@@ -584,6 +584,8 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
                     entries.append(f'{prefix}: <b>el proveedor no mostró vuelos</b>')
                     continue
                 counts = detail.get('rejections', {})
+                if counts.get('schedule') and not any(v for k,v in counts.items() if k!='schedule'):
+                    continue
                 reasons = ', '.join(f'{label}: {counts[key]}' for key, label in filter_labels.items()
                                     if counts.get(key))
                 suffix = f' ({escape(reasons)})' if reasons else ''
@@ -599,7 +601,7 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
              'Cambio de precio = comparación con la última observación anterior. '
              'El mínimo solo se muestra a partir de 5 días con precio completo.<br>'
              'Vuelos directos de Vueling y Transavia; KLM también en las opciones habituales vía AMS. '
-             f'Seguimiento operativo hasta {OPERATIONAL_DAYS} días y exploración hasta {HORIZON_DAYS} días sin SerpApi. '
+             f'Seguimiento operativo hasta {OPERATIONAL_DAYS} días y calendario visible hasta {HORIZON_DAYS} días. '
              'Los precios del radar incluyen fecha y pueden no seguir disponibles.<br>'
              'Viajes habituales jueves/viernes a domingo/lunes, con extensiones por festivos NCIA. '
              'Ida del jueves laborable desde las 17:00; viernes laborable antes de las 08:00 '
