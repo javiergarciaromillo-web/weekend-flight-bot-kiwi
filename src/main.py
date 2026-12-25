@@ -105,6 +105,7 @@ def main() -> None:
                              horizon_tracking=radar, daily_saturdays=daily_saturdays,
                              market_history=market_history, query_coverage=query_coverage)
 
+    exceptions = [q for meta in query_coverage.values() for q in meta.pop('_exception_quotes', [])]
     if breakdown.get('total',{}).get('primary_stopped'):
         notice='<p>Google Flights en pausa. Cobertura limitada al respaldo de SerpApi.</p>'
         html=html.replace('</h1>','</h1>'+notice,1)
@@ -156,6 +157,17 @@ def main() -> None:
                   'de semana recibidos. Una intención de compra no confirma una reserva.</p>')
     if review:
         html = html.replace('</body>', review + '</body>') if '</body>' in html else html + review
+    try:
+        from contextlib import closing
+        from src.store import get_conn
+        from src.fare_review import review as fare_review
+        quotes = [(str(r['leg_date']),r['origin'],r['destination'],r['airline'],
+                   r['outbound_departure'],r['outbound_arrival'],r['price'],True) for r in rows]
+        with closing(get_conn()) as conn:
+            extra = fare_review(conn, run_date, quotes + exceptions)
+        html = html.replace('</body>', extra + '</body>') if '</body>' in html else html + extra
+    except Exception as exc:
+        print('[WARN] Optional fare review unavailable', type(exc).__name__)
     private_email_path = os.environ.get("KAIROS_PRIVATE_EMAIL_PATH")
     if private_email_path:
         # The workflow delivers independently; never ship this private copy as an artifact.
