@@ -105,3 +105,13 @@ class TestExchange(TestCase):
         with patch.object(feed,'retrieve',side_effect=RuntimeError('stale')),patch.object(feed.serp,'collect') as fallback:
             with self.assertRaises(RuntimeError):feed.collect(self.today,[self.pair],{},[],{}, {})
             fallback.assert_not_called()
+
+    def test_skip_redundant_backup(self):
+        data=self.data()
+        data['2027-02-04|AMS|BCN']=['Con opciones',[[99,'KLM','17:00','19:00',True]]]
+        data['2027-02-04|RTM|BCN']=['Error de Google',[]]
+        d,c={},{}
+        p,s=feed.extract(self.today,[self.pair],{},data,d,c)
+        with patch.dict('os.environ',{'SERPAPI_KEY':'fixture','KAIROS_REPLAY':'0'}),patch.object(feed,'Batch') as b:
+            feed.fill(self.today,p,s,d,c,[],{})
+            b.assert_not_called()
