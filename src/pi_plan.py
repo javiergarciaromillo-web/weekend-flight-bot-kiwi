@@ -11,10 +11,7 @@ def candidates(day,base,plan):
         return p[0]>=day and allowed_pair(*p) and trip_active(plan,*p)
     primary=sorted(p for p in set(base+joined_pairs(base)) if valid(p))
     yield from primary
-    # A full calendar can still leave room when distant dates are deferred.
-    # Retain today's full candidate list for older Pi snapshots.
-    if len({k for p in primary if operational(day,p[1]) for k in enumerate(p)})>=74:return
-    # Extra slots only go to active dates already due within the next week.
+    # Keep lookahead keys readable when the Pi rotates older options into a full day.
     start=date.fromisoformat(plan.get('required_from') or str(day))
     known=set(primary)
     for n in range(1,8):
