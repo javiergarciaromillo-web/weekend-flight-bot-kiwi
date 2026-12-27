@@ -91,9 +91,31 @@ def extract(day,base,plan,data,diag,coverage):
 
 def fill(day,pairs,seen,diag,coverage,history,plan):
     gaps={k for k in seen if diag[k]=='failed' and operational(day,k[2])}
+    def worthwhile(k):
+        o,d,t=k
+        direction=int(o=='BCN')
+        same=[('BCN',x,t) if direction else (x,'BCN',t) for x in ('AMS','RTM')]
+        # A failed leg can complete a journey, or improve a costly alternative.
+        alternatives=[r['price'] for x in same for r in seen.get(x,[]) if r.get('price')]
+        for a,b in pairs:
+            if (a,b)[direction]!=t: continue
+            opposite=[(x,'BCN',a) if direction else ('BCN',x,b) for x in ('AMS','RTM')]
+            if not any(seen.get(x) or x in gaps for x in opposite): continue
+            if not alternatives: return True
+            if not any(seen.get(x) for x in opposite): continue
+            if 'AMS' in k and (a-day).days<=56: return True
+            prices=[float(h['price']) for h in history if str(h['outbound'])==str(a)
+                    and str(h['inbound'])==str(b) and h['coverage_complete'] and h['price']]
+            if len(prices)>=5:
+                from statistics import median
+                total=min(alternatives)+min(r['price'] for x in opposite for r in seen.get(x,[]))
+                if total>=1.2*median(prices) and min(alternatives)>=total*.5: return True
+        return False
     if not gaps:return
     replay=os.getenv('KAIROS_REPLAY')=='1'
-    if not replay and not os.getenv('SERPAPI_KEY'):return
+    if not replay:
+        gaps={k for k in gaps if worthwhile(k)}
+        if not gaps or not os.getenv('SERPAPI_KEY'):return
     batch=Batch(day,replay)
     batch.pairs=pairs
     if not replay:
@@ -120,7 +142,9 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
                         p not in priorities,a,b,'AMS' not in k,t,o,d)
             return min(map(score,related))
         for _ in range(min(limit,len(remaining))):
-            k=min(remaining,key=rank)
+            pool=remaining if replay else [k for k in remaining if worthwhile(k) and not rank(k)[0]]
+            if not pool: break
+            k=min(pool,key=rank)
             remaining.remove(k)
             yield k
     for k in ordered():
