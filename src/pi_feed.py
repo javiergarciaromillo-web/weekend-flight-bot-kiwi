@@ -17,7 +17,7 @@ TAG='kairos-pi-v1'
 FAILED={'Proveedor detenido','Error de Google','Error de carga','Lectura parcial','Sin verificar','Interrumpido','Detenido'}
 GOOD={'Con opciones','Fuera de horario'}
 def publish(day,data,eligible=None):
-    if day!=ops.local_day() or not 0<len(data)<=148: raise ValueError('Invalid batch')
+    if day!=ops.local_day() or not 0<len(data)<=180: raise ValueError('Invalid batch')
     payload=dict(tag=TAG,day=str(day),filters=FILTER_VERSION,data=data)
     raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
     existing,version=ops.read(SLOT)
@@ -38,7 +38,7 @@ def unpack(day,x):
     if x['tag']!=TAG or x['day']!=str(day):raise ValueError('No fresh Pi observations')
     obj=json.loads(zlib.decompress(ops.cipher().decrypt(x['blob'].encode())))
     if (obj['tag'],obj['day'],obj['filters'])!=(TAG,str(day),FILTER_VERSION):raise ValueError('Wrong generation')
-    if not isinstance(obj['data'],dict) or not 0<len(obj['data'])<=148:raise ValueError('Invalid data')
+    if not isinstance(obj['data'],dict) or not 0<len(obj['data'])<=180:raise ValueError('Invalid data')
     return obj['data']
 
 def retrieve(day):
