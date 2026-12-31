@@ -115,3 +115,22 @@ class TestExchange(TestCase):
         with patch.dict('os.environ',{'SERPAPI_KEY':'fixture','KAIROS_REPLAY':'0'}),patch.object(feed,'Batch') as b:
             feed.fill(self.today,p,s,d,c,[],{})
             b.assert_not_called()
+
+    def test_schedule_partial_yields_slot_without_adding_requests(self):
+        data=self.data()
+        data['2027-02-04|AMS|BCN']=['Lectura parcial',[[81,'KLM','11:20','13:30',False]]]
+        data['2027-02-07|BCN|RTM']=['Error de Google',[]]
+        diag,detail={},{}
+        pairs,seen=feed.extract(self.today,[self.pair],{},data,diag,detail)
+        self.assertTrue(detail['AMS','BCN',self.pair[0]]['partial_schedule'])
+        def decode(payload,t,inbound,stat,info):
+            key=('BCN','RTM',t)
+            stat[key]='filtered_empty'
+            info[key]={'provider':'SerpApi'}
+            return []
+        with patch.dict('os.environ',{'SERPAPI_KEY':'fixture','KAIROS_REPLAY':'0'}), patch.object(feed,'Batch') as batch, patch.object(feed,'reconcile',return_value={'limit':8}), patch.object(feed.serp,'budget',return_value=8), patch.object(feed.serp,'request',return_value={}) as request, patch.object(feed.serp,'decode',decode):
+            feed.fill(self.today,pairs,seen,diag,detail,[],{})
+            self.assertEqual(request.call_args.kwargs['arrival_id'],'RTM')
+            self.assertEqual(request.call_count,2)  # Account and one search
+            batch.return_value.debit.assert_called_once()
+            self.assertEqual(feed.summary(diag,detail)['total']['partial_schedule'],1)
