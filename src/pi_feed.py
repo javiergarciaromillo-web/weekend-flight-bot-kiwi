@@ -122,15 +122,17 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
     if not gaps:return
     replay=os.getenv('KAIROS_REPLAY')=='1'
     if not replay:
-        gaps={k for k in gaps if worthwhile(k)}
-        if not gaps or not os.getenv('SERPAPI_KEY'):return
+        # Reallocate existing slots, never expand the daily request envelope.
+        original={k for k in gaps if worthwhile(k)}
+        if not original or not os.getenv('SERPAPI_KEY'):return
     batch=Batch(day,replay)
     batch.pairs=pairs
     if not replay:
         account=serp.request('/account.json')
         batch.q=reconcile(batch.q,account,day)
-        limit=min(batch.q['limit'],serp.budget(account,day))
+        limit=min(len(original),batch.q['limit'],serp.budget(account,day))
     else:limit=len(gaps)
+    from src.holidays import HOLIDAYS
     priorities=set(serp.choose(day,pairs,plan,history,7))
     def ordered():
         # Re-evaluate after each response so a newly found flight can unlock its return.
@@ -146,11 +148,25 @@ def fill(day,pairs,seen,diag,coverage,history,plan):
                 possible=available or any(x in remaining for x in opposite)
                 same=[(x,'BCN',a) if not inbound else ('BCN',x,b) for x in ('AMS','RTM')]
                 needed=not any(seen.get(x) for x in same)
-                return (not possible,not needed,not available,(a-day).days//14,
-                        p not in priorities,a,b,'AMS' not in k,t,o,d)
+                partial=coverage[k].get('partial_schedule',False)
+                holiday=any(a<=h<=b for h in HOLIDAYS)
+                near=(a-day).days<=56
+                return (not possible, bool(partial), not needed,
+                        not available, not (holiday or near), p not in priorities,
+                        (a-day).days//14, not holiday, a,b,'AMS' not in k,t,o,d)
             return min(map(score,related))
         for _ in range(min(limit,len(remaining))):
-            pool=remaining if replay else [k for k in remaining if worthwhile(k) and not rank(k)[0]]
+            if replay:
+                pool=remaining
+            else:
+                # A non-priority error may take a slot from an incomplete
+                # schedule-only result, never create a new paid request.
+                eligible=[k for k in remaining if k in original and worthwhile(k) and not rank(k)[0]]
+                pool=list(eligible)
+                if any(coverage[k].get('partial_schedule') for k in eligible):
+                    pool.extend(k for k in remaining-original
+                                if not coverage[k].get('partial_schedule')
+                                and not coverage[k].get('partial_unknown') and not rank(k)[0])
             if not pool: break
             k=min(pool,key=rank)
             remaining.remove(k)
