@@ -1,6 +1,6 @@
 """Private daily analysis. Read-only, with separate legacy and current cohorts."""
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta
 from html import escape
 from statistics import median
 import json
@@ -86,10 +86,51 @@ def deals(conn,day,quotes):
             found[k]=min(item,found.get(k,item))
     return sorted(found.values())
 
+def schedule_gap(dt,o,d,t,u):
+    """Minimum whole-minute shift into the existing window, same local day."""
+    day=date.fromisoformat(dt)
+    direction='outbound' if d=='BCN' else 'inbound'
+    dep,arr=(datetime.strptime(v,'%H:%M') for v in (t,u))
+    if arr<=dep or _departure_ok(day,t,direction,u):
+        return None
+    for minutes in range(1,11):
+        for delta in (timedelta(minutes=minutes),timedelta(minutes=-minutes)):
+            a,b=dep+delta,arr+delta
+            if a.date()==b.date()==dep.date() and _departure_ok(
+                    day,a.strftime('%H:%M'),direction,b.strftime('%H:%M')):
+                return minutes
+    return None
+
+def near_deal(quotes):
+    best={}
+    for dt,o,d,line,t,u,p,ok in quotes:
+        if ok and 0<p<=2000:
+            k=(dt,o=='BCN')
+            best[k]=min(best.get(k,p),p)
+    found=[]
+    for dt,o,d,line,t,u,p,ok in quotes:
+        ref=best.get((dt,o=='BCN'))
+        if ok or not ref or not 0<p<=2000 or ref-p<30 or p*100>ref*70:
+            continue
+        try:
+            gap=schedule_gap(dt,o,d,t,u)
+        except (ValueError,TypeError):
+            continue
+        if gap:
+            found.append((ref-p,-gap,dt,o,d,line,t,u,p,ref))
+    return max(found,default=None)
+
 def review(conn,day,quotes):
     html=[]
     offers=deals(conn,day,quotes)
-    for eligible,limit in ((True,3),(False,1)):
+    near=near_deal(quotes)
+    if near:
+        saving,negative_gap,dt,o,d,line,t,u,p,ref=near
+        html.append(f'<p><b>Ganga fuera de horario · solo informativa</b> · {dt} · {o} → {d} · '
+                    f'{escape(line)} {t}–{u} · {p:g} €. A {-negative_gap} min de cumplir tu horario. '
+                    f'{saving:g} € menos que el mínimo compatible del día en ese sentido ({ref:g} €, '
+                    'incluidos ambos aeropuertos). No se incluye en el presupuesto ni en las recomendaciones.</p>')
+    for eligible,limit in ((True,3),(False,0 if near else 1)):
         for ratio,p,dt,o,d,line,t,u,m,ok in [x for x in offers if x[-1]==eligible][:limit]:
             label='Bajada destacada' if ok else 'Excepcional fuera de horario · solo informativa'
             ref='misma compañía, ruta, fecha y horario' if ok else 'mínimos compatibles de esa compañía y fecha'
