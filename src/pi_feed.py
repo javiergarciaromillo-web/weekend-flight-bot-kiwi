@@ -79,7 +79,7 @@ def extract(day,base,plan,data,diag,coverage):
                 or not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',h) for h in (t,u))):
                 raise ValueError('Invalid fare')
             if not _departure_ok(dt,t,kind,u):
-                if price<=30: exceptions.append((str(dt),o,d,line,t,u,price,False))
+                exceptions.append((str(dt),o,d,line,t,u,price,False))
                 continue
             if (line,t,u) in flights and flights[line,t,u]['price']<=price:continue
             flights[line,t,u]=dict(origin=o,destination=d,leg_date=dt,leg_type=kind,airline=line,
