@@ -477,9 +477,14 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
                  'Tarifas sin coste de traslados ni equipaje adicional.</p>')
     if not complete:
         html += '<p>Sin combinaciones completas verificadas.</p>'
+    partial_schedule=sum(bool(query_coverage.get(key,{}).get('partial_schedule')) for key,_ in failed)
+    partial_unknown=sum(bool(query_coverage.get(key,{}).get('partial_unknown')) for key,_ in failed)
     if failed:
         html += (f'<p style="padding:10px;background:#fff7ed;color:#9a3412">'
-                 f'<b>{len(failed)} consultas pendientes de verificar: cobertura parcial, disponibilidad sin verificar.</b> '
+                 f'<b>{len(failed)} consultas pendientes de verificar.</b> '
+                 f'{len(failed)-partial_schedule-partial_unknown} sin resultado, '
+                 f'{partial_schedule} parciales sin horario compatible y {partial_unknown} parciales sin clasificar. '
+                 'Las parciales no cuentan como verificadas. '
                  'Los precios completos pueden existir por otro aeropuerto; no garantizan la opción más barata.</p>')
 
     detailed = [t for t in eligible_trips if (not daily_saturdays or weekend_of(t['outbound']) in set(daily_saturdays)) and (t['inbound']-t['outbound']).days <= 8]
@@ -574,6 +579,8 @@ def build_html_report(run_date, rows, pairs=None, diagnostics=None, decisions=No
             detail = query_coverage.get((origin, destination, day), {})
             prefix = f'{escape(origin)}→{escape(destination)} · {_fmt_day(day)}'
             if status in {'failed', 'provider_denied', 'partial'}:
+                if detail.get('partial_schedule'):
+                    continue
                 reason = failure_labels.get(detail.get('failure_reason'), 'consulta sin verificar')
                 label = 'resultado parcial' if status == 'partial' else 'sin verificar'
                 entries.append(f'{prefix}: <b>{label}</b> ({reason})')
