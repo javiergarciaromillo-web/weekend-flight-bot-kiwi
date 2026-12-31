@@ -61,6 +61,14 @@ def extract(day,base,plan,data,diag,coverage):
         seen[k]=[]
         diag[k]='failed'
         coverage[k]=dict(provider='Google Flights',attempts=1,matched_count=0,failure_reason='search_error')
+        # Diagnostic only. Incomplete searches stay eligible for fallback.
+        if state == 'Lectura parcial':
+            kind='outbound' if d=='BCN' else 'inbound'
+            if offers and all(len(row)==5 and row[4] is False and
+                              not _departure_ok(dt,row[2],kind,row[3]) for row in offers):
+                coverage[k]['partial_schedule']=True
+            else:
+                coverage[k]['partial_unknown']=True
         if state in FAILED or not offers: continue
         kind='outbound' if d=='BCN' else 'inbound'
         exceptions=[]
@@ -202,11 +210,14 @@ def summary(diag,coverage):
         route='-'.join(k[:2])
         for name in ('total',route):
             c=result.setdefault(name,dict(legs=0,google_ok=0,google_filtered=0,
-                serp_ok=0,serp_filtered=0,serp_attempts=0,pending=0))
+                serp_ok=0,serp_filtered=0,serp_attempts=0,pending=0,partial_schedule=0,partial_unknown=0,unresolved=0))
             c['legs']+=1
             c['serp_attempts']+=int(bool(coverage[k].get('fallback_attempted')))
             if status not in COMPLETE_QUERY_STATUSES:
                 c['pending']+=1
+                category=('partial_schedule' if coverage[k].get('partial_schedule') else
+                          'partial_unknown' if coverage[k].get('partial_unknown') else 'unresolved')
+                c[category]+=1
             else:
                 source='serp' if coverage[k]['provider']=='SerpApi' else 'google'
                 c[source+('_ok' if status=='ok' else '_filtered')]+=1
